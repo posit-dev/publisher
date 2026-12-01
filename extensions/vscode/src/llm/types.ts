@@ -16,7 +16,7 @@ export interface LLMToolingContext {
 
 export interface LLMToolingState {
   readonly credentialsService: Pick<CredentialsService, "list">;
-  refreshCredentials(): Promise<void>;
+  refreshCredentials(): Promise<unknown>;
   findCredential(name: string): Credential | undefined;
   getSelectedConfiguration(): Promise<
     Configuration | ConfigurationError | undefined

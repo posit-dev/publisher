@@ -1623,6 +1623,122 @@ describe("CredentialsService OAuth", () => {
       });
     });
 
+    test("doesn't hand back the stored token if it's the one being replaced", async () => {
+      const created = await service.create({
+        name: "OAuth Cred",
+        url: "https://connect.example.com",
+        serverType: ServerType.CONNECT,
+        oauthClientId: "client-abc",
+        accessToken: "at",
+        refreshToken: "rt",
+      });
+      // An earlier refresh rotated to at2/rt2; the caller still holds "rt" but
+      // has been sending at2, which was just rejected.
+      await service.update(created.guid, {
+        accessToken: "at2",
+        refreshToken: "rt2",
+        tokenExpiresAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+      });
+      oauthMocks.discoverOAuthMetadata.mockResolvedValue(metadata);
+      oauthMocks.refreshToken.mockResolvedValue({
+        access_token: "at3",
+        token_type: "Bearer",
+        refresh_token: "rt3",
+      });
+
+      const token = await service.refreshOAuthToken(
+        {
+          guid: created.guid,
+          url: created.url,
+          oauthClientId: created.oauthClientId,
+          refreshToken: "rt",
+          accessToken: "at2",
+        },
+        false,
+      );
+
+      expect(token).toBe("at3");
+      expect(oauthMocks.refreshToken).toHaveBeenCalledWith(metadata, {
+        clientId: "client-abc",
+        refreshToken: "rt2",
+      });
+    });
+
+    test("uses the other window's token when both refreshed at once", async () => {
+      const created = await service.create({
+        name: "OAuth Cred",
+        url: "https://connect.example.com",
+        serverType: ServerType.CONNECT,
+        oauthClientId: "client-abc",
+        accessToken: "at",
+        refreshToken: "rt",
+      });
+      oauthMocks.discoverOAuthMetadata.mockResolvedValue(metadata);
+      // Another window spends "rt" first; this window's refresh then fails.
+      oauthMocks.refreshToken.mockImplementation(async () => {
+        await service.update(created.guid, {
+          accessToken: "at-other",
+          refreshToken: "rt-other",
+        });
+        throw new OAuthError("refresh token already used", "invalid_grant");
+      });
+
+      const token = await service.refreshOAuthToken(
+        {
+          guid: created.guid,
+          url: created.url,
+          oauthClientId: created.oauthClientId,
+          refreshToken: "rt",
+        },
+        false,
+      );
+
+      expect(token).toBe("at-other");
+    });
+
+    test("waitForPendingRefresh waits for a refresh in flight, even a failing one", async () => {
+      const created = await service.create({
+        name: "OAuth Cred",
+        url: "https://connect.example.com",
+        serverType: ServerType.CONNECT,
+        oauthClientId: "client-abc",
+        accessToken: "at",
+        refreshToken: "rt",
+      });
+      oauthMocks.discoverOAuthMetadata.mockResolvedValue(metadata);
+      let fail: (err: Error) => void = () => {};
+      oauthMocks.refreshToken.mockReturnValue(
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+      );
+
+      const refresh = service
+        .refreshOAuthToken(
+          {
+            guid: created.guid,
+            url: created.url,
+            oauthClientId: created.oauthClientId,
+            refreshToken: "rt",
+          },
+          false,
+        )
+        .catch(() => "failed");
+      let waited = false;
+      const wait = service
+        .waitForPendingRefresh(created.guid)
+        .then(() => (waited = true));
+      await new Promise((r) => setTimeout(r, 0));
+      expect(waited).toBe(false);
+
+      fail(new Error("offline"));
+      await wait;
+      expect(await refresh).toBe("failed");
+      await expect(
+        service.waitForPendingRefresh(GUID("none")),
+      ).resolves.toBeUndefined();
+    });
+
     test("throws when discovery fails", async () => {
       oauthMocks.discoverOAuthMetadata.mockResolvedValue(null);
       await expect(

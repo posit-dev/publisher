@@ -82,6 +82,15 @@ export interface CreateCredentialInput {
   tokenExpiresAt?: string;
 }
 
+/** What CredentialsService.refreshOAuthToken needs to know about a credential. */
+export type RefreshableCredential = Pick<
+  Credential,
+  "guid" | "url" | "oauthClientId" | "refreshToken"
+> & {
+  /** The access token being replaced, if known. */
+  accessToken?: string;
+};
+
 /**
  * Build a ConnectAPIOptions discriminated union from a stored Credential.
  * Picks the correct auth variant (ApiKeyAuth, TokenAuth, SnowflakeAuth, or
@@ -124,19 +133,25 @@ export async function connectAPIOptionsFromCredential(
   // client surfaces a SessionExpiredError for the caller to prompt re-auth.
   if (credential.oauthClientId && credential.accessToken) {
     const insecure = extra?.rejectUnauthorized === false;
+    // The token the client is currently sending; on a 401, it's the one that
+    // failed, so refreshOAuthToken must not hand it back.
+    let currentAccessToken = credential.accessToken;
     return {
       url: credential.url,
       accessToken: credential.accessToken,
-      refreshAccessToken: () =>
-        service.refreshOAuthToken(
+      refreshAccessToken: async () => {
+        currentAccessToken = await service.refreshOAuthToken(
           {
             guid: credential.guid,
             url: credential.url,
             oauthClientId: credential.oauthClientId,
             refreshToken: credential.refreshToken,
+            accessToken: currentAccessToken,
           },
           insecure,
-        ),
+        );
+        return currentAccessToken;
+      },
       userAgent,
       ...extra,
     };
@@ -335,12 +350,17 @@ export class CredentialsService {
    * credential already has a different refresh token than the one passed in
    * (another window, or an earlier call, refreshed it since the caller read
    * it), the stored tokens are used instead: the caller's refresh token has
-   * already been spent.
+   * already been spent. The stored access token is returned as is only if it
+   * isn't expiring and isn't `credential.accessToken`, the token the caller
+   * is replacing (which may have just been rejected).
+   *
+   * There is no lock across windows, so two windows can still send the same
+   * refresh token. If the refresh fails and the stored refresh token has
+   * changed meanwhile, the other window won, and its access token is
+   * returned.
    */
   refreshOAuthToken(
-    credential: Pick<Credential, "guid" | "url" | "oauthClientId"> & {
-      refreshToken: string;
-    },
+    credential: RefreshableCredential,
     insecure: boolean,
   ): Promise<string> {
     let pending = this.oauthRefreshes.get(credential.guid);
@@ -353,10 +373,17 @@ export class CredentialsService {
     return pending;
   }
 
+  /**
+   * Waits for an in-flight refreshOAuthToken() of this credential, if any, to
+   * settle (successfully or not). Call before overwriting its tokens, so the
+   * refresh can't write its older tokens over the new ones.
+   */
+  async waitForPendingRefresh(guid: GUID): Promise<void> {
+    await this.oauthRefreshes.get(guid)?.catch(() => undefined);
+  }
+
   private async refreshOAuthTokenOnce(
-    credential: Pick<Credential, "guid" | "url" | "oauthClientId"> & {
-      refreshToken: string;
-    },
+    credential: RefreshableCredential,
     insecure: boolean,
   ): Promise<string> {
     const stored = await getCredential(this.secrets, credential.guid);
@@ -364,7 +391,11 @@ export class CredentialsService {
       stored?.refreshToken &&
       stored.refreshToken !== credential.refreshToken
     ) {
-      if (stored.accessToken && !isAccessTokenExpiring(stored.tokenExpiresAt)) {
+      if (
+        stored.accessToken &&
+        stored.accessToken !== credential.accessToken &&
+        !isAccessTokenExpiring(stored.tokenExpiresAt)
+      ) {
         logger.debug(
           `OAuth token for ${credential.url} was already refreshed elsewhere; using the stored token`,
         );
@@ -377,6 +408,28 @@ export class CredentialsService {
       };
     }
 
+    try {
+      return await this.refreshWithToken(credential, insecure);
+    } catch (err) {
+      const latest = await getCredential(this.secrets, credential.guid);
+      if (
+        latest?.accessToken &&
+        latest.refreshToken &&
+        latest.refreshToken !== credential.refreshToken
+      ) {
+        logger.debug(
+          `OAuth token for ${credential.url} was refreshed elsewhere at the same time; using the stored token`,
+        );
+        return latest.accessToken;
+      }
+      throw err;
+    }
+  }
+
+  private async refreshWithToken(
+    credential: RefreshableCredential,
+    insecure: boolean,
+  ): Promise<string> {
     const metadata = await discoverOAuthMetadata(credential.url, insecure);
     if (!metadata) {
       throw new Error(

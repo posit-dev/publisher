@@ -115,7 +115,10 @@ vi.mock("vscode", () => {
     Disposable: disposableMock,
     window: windowMock,
     workspace: workspaceStateMock,
-    EventEmitter: vi.fn(),
+    EventEmitter: class {
+      event = vi.fn();
+      fire = vi.fn();
+    },
     env: {
       appName: "",
     },
@@ -446,6 +449,32 @@ describe("PublisherState", () => {
       expect(publisherState.credentials).toEqual(fakeCredsFetch);
     });
 
+    test("keeps the newer list when overlapping loads finish out of order", async () => {
+      const older = credentialFactory.buildList(1);
+      const newer = credentialFactory.buildList(2);
+      let finishOlder: (creds: typeof older) => void = () => {};
+      mockCredentialsServiceList
+        .mockReturnValueOnce(
+          new Promise((resolve) => {
+            finishOlder = resolve;
+          }),
+        )
+        .mockResolvedValueOnce(newer);
+
+      const { mockContext } = mkExtensionContextStateMock({});
+      const publisherState = new PublisherState(mockContext);
+
+      const first = publisherState.refreshCredentials({ silent: true });
+      expect(await publisherState.refreshCredentials({ silent: true })).toBe(
+        true,
+      );
+      expect(publisherState.credentials).toEqual(newer);
+
+      finishOlder(older);
+      expect(await first).toBe(true);
+      expect(publisherState.credentials).toEqual(newer);
+    });
+
     describe("errors", () => {
       test("shows error message on failure", async () => {
         mockCredentialsServiceList.mockRejectedValueOnce(
@@ -464,6 +493,19 @@ describe("PublisherState", () => {
 
         // Error message is processed
         expect(window.showErrorMessage).toHaveBeenCalledWith("storage failure");
+      });
+
+      test("logs instead of showing the error when silent", async () => {
+        mockCredentialsServiceList.mockRejectedValueOnce(
+          new Error("storage failure"),
+        );
+        const { mockContext } = mkExtensionContextStateMock({});
+        const publisherState = new PublisherState(mockContext);
+
+        expect(await publisherState.refreshCredentials({ silent: true })).toBe(
+          false,
+        );
+        expect(window.showErrorMessage).not.toHaveBeenCalled();
       });
     });
   });

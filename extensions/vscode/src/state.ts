@@ -24,7 +24,8 @@ import {
   ServerType,
   UpdateConfigWithDefaults,
 } from "src/api";
-import { normalizeURL } from "src/utils/url";
+import { sameServerURL } from "src/utils/url";
+import { logger } from "src/logging";
 import { getInterpreterDefaults } from "src/interpreters";
 import { showProgress } from "src/utils/progress";
 import { getSummaryStringFromError } from "src/utils/errors";
@@ -89,11 +90,7 @@ function findCredentialForContentRecord(
       (c) => c.accountName === contentRecord.connectCloud?.accountName,
     );
   }
-  return creds.find(
-    (cfg) =>
-      normalizeURL(cfg.url).toLowerCase() ===
-      normalizeURL(contentRecord.serverUrl).toLowerCase(),
-  );
+  return creds.find((cfg) => sameServerURL(cfg.url, contentRecord.serverUrl));
 }
 
 /**
@@ -126,6 +123,12 @@ export class PublisherState implements Disposable {
   private secretsListener: Disposable;
   private secretsRefreshTimer: ReturnType<typeof setTimeout> | undefined;
 
+  // refreshCredentials() calls can overlap. Each is numbered when it starts,
+  // and its result is applied only if no later-started call's result has been
+  // applied already, so a slow, older read can't put stale tokens back.
+  private credentialsLoadsStarted = 0;
+  private credentialsLoadApplied = 0;
+
   constructor(context: extensionContext) {
     this.context = context;
     this.credentialsService = new CredentialsService(context.secrets);
@@ -150,8 +153,8 @@ export class PublisherState implements Disposable {
     this.secretsListener.dispose();
     clearTimeout(this.secretsRefreshTimer);
     this.contentRecords.splice(0, this.contentRecords.length);
-    this.credentials.splice(0, this.contentRecords.length);
-    this.configurations.splice(0, this.contentRecords.length);
+    this.credentials.splice(0, this.credentials.length);
+    this.configurations.splice(0, this.configurations.length);
   }
 
   getSelection(): DeploymentSelector | undefined {
@@ -418,12 +421,25 @@ export class PublisherState implements Disposable {
   }
 
   // Pass `silent` when refreshing on behalf of something other than the Home
-  // view (e.g. the authentication provider), so that no progress indicator is
-  // shown in a view that may not even be visible.
-  async refreshCredentials({ silent = false }: { silent?: boolean } = {}) {
-    const oldCredentials = this.credentials;
+  // view (e.g. the authentication provider, or a change in another window):
+  // no progress indicator is shown in a view that may not even be visible,
+  // and errors are logged rather than shown.
+  //
+  // Returns false if the credentials could not be loaded.
+  async refreshCredentials({
+    silent = false,
+  }: { silent?: boolean } = {}): Promise<boolean> {
+    const loadNumber = ++this.credentialsLoadsStarted;
     const load = async () => {
-      this.credentials = await this.credentialsService.list();
+      const credentials = await this.credentialsService.list();
+      if (loadNumber < this.credentialsLoadApplied) {
+        // A call that started later has already applied a newer list.
+        return;
+      }
+      this.credentialsLoadApplied = loadNumber;
+      const oldCredentials = this.credentials;
+      this.credentials = credentials;
+      this.credentialRefresh.fire({ oldCredentials });
     };
     try {
       if (silent) {
@@ -431,10 +447,15 @@ export class PublisherState implements Disposable {
       } else {
         await showProgress("Refreshing Credentials", Views.HomeView, load);
       }
-      this.credentialRefresh.fire({ oldCredentials: oldCredentials });
+      return true;
     } catch (error: unknown) {
       const summary = getSummaryStringFromError("refreshCredentials", error);
-      window.showErrorMessage(summary);
+      if (silent) {
+        logger.error(summary);
+      } else {
+        window.showErrorMessage(summary);
+      }
+      return false;
     }
   }
 
@@ -444,6 +465,8 @@ export class PublisherState implements Disposable {
     const oldCredentials = this.credentials;
     try {
       await this.credentialsService.reset();
+      // Supersede any reload that's still in flight.
+      this.credentialsLoadApplied = ++this.credentialsLoadsStarted;
       this.credentials = [];
       window.showWarningMessage("Credentials have been reset.");
       this.credentialRefresh.fire({ oldCredentials: oldCredentials });
