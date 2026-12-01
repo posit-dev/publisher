@@ -70,7 +70,7 @@ describe("auth-provider contract", () => {
       "posit.publisher.homeView.addCredential",
       "https://connect.example.com",
       "connect",
-      "browser",
+      "oauthOrApiKey",
     );
   });
 
