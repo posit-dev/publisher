@@ -83,9 +83,9 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <link href="site_libs/quarto-html/quarto-syntax-highlighting-afbecc42b59b5426179accafa812e773.css" rel="stylesheet" class="quarto-color-scheme-extra" id="quarto-text-highlighting-styles">
 <script src="site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="site_libs/bootstrap/bootstrap-a0fdadfd8fcb4319befa874d0e79de18.min.css" rel="stylesheet" append-hash="true" class="quarto-color-scheme" id="quarto-bootstrap" data-mode="light">
-<link href="site_libs/bootstrap/bootstrap-dark-5f96f5d62154bc87ee475b6507feb366.min.css" rel="stylesheet" append-hash="true" class="quarto-color-scheme quarto-color-alternate" id="quarto-bootstrap" data-mode="dark">
-<link href="site_libs/bootstrap/bootstrap-a0fdadfd8fcb4319befa874d0e79de18.min.css" rel="stylesheet" append-hash="true" class="quarto-color-scheme-extra" id="quarto-bootstrap" data-mode="light">
+<link href="site_libs/bootstrap/bootstrap-dbc2c94248ef1bdd0ff899062a6365a5.min.css" rel="stylesheet" append-hash="true" class="quarto-color-scheme" id="quarto-bootstrap" data-mode="light">
+<link href="site_libs/bootstrap/bootstrap-dark-62e4b895a83f78bda91687a5817c39aa.min.css" rel="stylesheet" append-hash="true" class="quarto-color-scheme quarto-color-alternate" id="quarto-bootstrap" data-mode="dark">
+<link href="site_libs/bootstrap/bootstrap-dbc2c94248ef1bdd0ff899062a6365a5.min.css" rel="stylesheet" append-hash="true" class="quarto-color-scheme-extra" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "navbar",
   "copy-button": true,
@@ -424,6 +424,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
   <li><a href="#node.js-settings" id="toc-node.js-settings" class="nav-link" data-scroll-target="#node.js-settings">Node.js settings</a></li>
   <li><a href="#connect-specific-settings" id="toc-connect-specific-settings" class="nav-link" data-scroll-target="#connect-specific-settings">Connect-specific settings</a>
   <ul class="collapse">
+  <li><a href="#vanity_url" id="toc-vanity_url" class="nav-link" data-scroll-target="#vanity_url">vanity_url</a></li>
   <li><a href="#access-settings" id="toc-access-settings" class="nav-link" data-scroll-target="#access-settings">Access settings</a></li>
   <li><a href="#kubernetes-settings" id="toc-kubernetes-settings" class="nav-link" data-scroll-target="#kubernetes-settings">Kubernetes settings</a></li>
   <li><a href="#runtime-settings" id="toc-runtime-settings" class="nav-link" data-scroll-target="#runtime-settings">Runtime settings</a></li>
@@ -660,6 +661,21 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </section>
 <section id="connect-specific-settings" class="level2">
 <h2 class="anchored" data-anchor-id="connect-specific-settings">Connect-specific settings</h2>
+<section id="vanity_url" class="level3">
+<h3 class="anchored" data-anchor-id="vanity_url">vanity_url</h3>
+<p><em>Only valid when <code>product_type</code> is <code>connect</code></em></p>
+<p>The custom path for this content on the Connect server. For example, <code>vanity_url = "/my-app/"</code> makes the content available at <code>https://connect.example.com/my-app/</code>.</p>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb9"><pre class="sourceCode toml code-with-copy"><code class="sourceCode toml"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="kw">[connect]</span></span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a><span class="dt">vanity_url</span> <span class="op">=</span> <span class="st">"/my-app/"</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<p>The path must start with a slash, and can contain only letters, numbers, hyphens, underscores, and slashes. Connect also rejects reserved paths, such as paths that start with <code>/connect</code>, <code>/content</code>, or <code>/__</code>, and paths that overlap another vanity URL. You must have permission to set vanity URLs on the server.</p>
+<p>Publisher sets the path at the end of each successful deployment:</p>
+<ul>
+<li>If the content already has this vanity URL, Publisher does not change it.</li>
+<li>If the vanity URL was changed in the Connect dashboard, Publisher replaces it with the value in this file.</li>
+<li>If you remove this setting, the content keeps its current vanity URL. To remove the vanity URL, use the Connect dashboard.</li>
+<li>If Connect rejects the path, the deployment still succeeds. Publisher shows a warning with the reason from Connect.</li>
+</ul>
+</section>
 <section id="access-settings" class="level3">
 <h3 class="anchored" data-anchor-id="access-settings">Access settings</h3>
 <p><em>Only valid when <code>product_type</code> is <code>connect</code></em></p>
@@ -671,9 +687,9 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <h4 class="anchored" data-anchor-id="run_as_current_user">run_as_current_user</h4>
 <p>For application content types, run a separate process under the user account of each visiting user under that user’s server account. Requires PAM authentication on the Posit Connect server. You must be an administrator to set this value.</p>
 <p>Example:</p>
-<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb9"><pre class="sourceCode toml code-with-copy"><code class="sourceCode toml"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="kw">[connect.access]</span></span>
-<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a><span class="dt">run_as</span> <span class="op">=</span> <span class="st">"myuser"</span></span>
-<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a><span class="dt">run_as_current_user</span> <span class="op">=</span> <span class="cn">true</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb10"><pre class="sourceCode toml code-with-copy"><code class="sourceCode toml"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="kw">[connect.access]</span></span>
+<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a><span class="dt">run_as</span> <span class="op">=</span> <span class="st">"myuser"</span></span>
+<span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a><span class="dt">run_as_current_user</span> <span class="op">=</span> <span class="cn">true</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </section>
 </section>
 <section id="kubernetes-settings" class="level3">
@@ -720,17 +736,17 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <h4 class="anchored" data-anchor-id="service_account_name">service_account_name</h4>
 <p>The name of the Kubernetes service account that is used to run this content. It must adhere to Kubernetes service account naming rules. You must be an administrator to set this value.</p>
 <p>Example:</p>
-<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb10"><pre class="sourceCode toml code-with-copy"><code class="sourceCode toml"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="kw">[connect.kubernetes]</span></span>
-<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a><span class="dt">amd_gpu_limit</span> <span class="op">=</span> <span class="dv">0</span></span>
-<span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a><span class="dt">cpu_limit</span> <span class="op">=</span> <span class="fl">1.5</span></span>
-<span id="cb10-4"><a href="#cb10-4" aria-hidden="true" tabindex="-1"></a><span class="dt">cpu_request</span> <span class="op">=</span> <span class="fl">0.5</span></span>
-<span id="cb10-5"><a href="#cb10-5" aria-hidden="true" tabindex="-1"></a><span class="dt">default_image_name</span> <span class="op">=</span> <span class="st">"posit/connect-runtime-python3.11-r4.3"</span></span>
-<span id="cb10-6"><a href="#cb10-6" aria-hidden="true" tabindex="-1"></a><span class="dt">default_py_environment_management</span> <span class="op">=</span> <span class="cn">true</span></span>
-<span id="cb10-7"><a href="#cb10-7" aria-hidden="true" tabindex="-1"></a><span class="dt">default_r_environment_management</span> <span class="op">=</span> <span class="cn">true</span></span>
-<span id="cb10-8"><a href="#cb10-8" aria-hidden="true" tabindex="-1"></a><span class="dt">memory_limit</span> <span class="op">=</span> <span class="dv">100000000</span></span>
-<span id="cb10-9"><a href="#cb10-9" aria-hidden="true" tabindex="-1"></a><span class="dt">memory_request</span> <span class="op">=</span> <span class="dv">20000000</span></span>
-<span id="cb10-10"><a href="#cb10-10" aria-hidden="true" tabindex="-1"></a><span class="dt">nvidia_gpu_limit</span> <span class="op">=</span> <span class="dv">1</span></span>
-<span id="cb10-11"><a href="#cb10-11" aria-hidden="true" tabindex="-1"></a><span class="dt">service_account_name</span> <span class="op">=</span> <span class="st">"posit-connect-content"</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb11"><pre class="sourceCode toml code-with-copy"><code class="sourceCode toml"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="kw">[connect.kubernetes]</span></span>
+<span id="cb11-2"><a href="#cb11-2" aria-hidden="true" tabindex="-1"></a><span class="dt">amd_gpu_limit</span> <span class="op">=</span> <span class="dv">0</span></span>
+<span id="cb11-3"><a href="#cb11-3" aria-hidden="true" tabindex="-1"></a><span class="dt">cpu_limit</span> <span class="op">=</span> <span class="fl">1.5</span></span>
+<span id="cb11-4"><a href="#cb11-4" aria-hidden="true" tabindex="-1"></a><span class="dt">cpu_request</span> <span class="op">=</span> <span class="fl">0.5</span></span>
+<span id="cb11-5"><a href="#cb11-5" aria-hidden="true" tabindex="-1"></a><span class="dt">default_image_name</span> <span class="op">=</span> <span class="st">"posit/connect-runtime-python3.11-r4.3"</span></span>
+<span id="cb11-6"><a href="#cb11-6" aria-hidden="true" tabindex="-1"></a><span class="dt">default_py_environment_management</span> <span class="op">=</span> <span class="cn">true</span></span>
+<span id="cb11-7"><a href="#cb11-7" aria-hidden="true" tabindex="-1"></a><span class="dt">default_r_environment_management</span> <span class="op">=</span> <span class="cn">true</span></span>
+<span id="cb11-8"><a href="#cb11-8" aria-hidden="true" tabindex="-1"></a><span class="dt">memory_limit</span> <span class="op">=</span> <span class="dv">100000000</span></span>
+<span id="cb11-9"><a href="#cb11-9" aria-hidden="true" tabindex="-1"></a><span class="dt">memory_request</span> <span class="op">=</span> <span class="dv">20000000</span></span>
+<span id="cb11-10"><a href="#cb11-10" aria-hidden="true" tabindex="-1"></a><span class="dt">nvidia_gpu_limit</span> <span class="op">=</span> <span class="dv">1</span></span>
+<span id="cb11-11"><a href="#cb11-11" aria-hidden="true" tabindex="-1"></a><span class="dt">service_account_name</span> <span class="op">=</span> <span class="st">"posit-connect-content"</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </section>
 </section>
 <section id="runtime-settings" class="level3">
@@ -769,15 +785,15 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <h4 class="anchored" data-anchor-id="read_timeout">read_timeout</h4>
 <p>Maximum number of seconds allowed without data received from a client connection. A value of <code>0</code> means a lack of client (browser) interaction never causes the connection to close.</p>
 <p>Example:</p>
-<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb11"><pre class="sourceCode toml code-with-copy"><code class="sourceCode toml"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="kw">[connect.runtime]</span></span>
-<span id="cb11-2"><a href="#cb11-2" aria-hidden="true" tabindex="-1"></a><span class="dt">connection_timeout</span> <span class="op">=</span> <span class="dv">5</span></span>
-<span id="cb11-3"><a href="#cb11-3" aria-hidden="true" tabindex="-1"></a><span class="dt">idle_timeout</span> <span class="op">=</span> <span class="dv">120</span></span>
-<span id="cb11-4"><a href="#cb11-4" aria-hidden="true" tabindex="-1"></a><span class="dt">init_timeout</span> <span class="op">=</span> <span class="dv">60</span></span>
-<span id="cb11-5"><a href="#cb11-5" aria-hidden="true" tabindex="-1"></a><span class="dt">load_factor</span> <span class="op">=</span> <span class="fl">0.5</span></span>
-<span id="cb11-6"><a href="#cb11-6" aria-hidden="true" tabindex="-1"></a><span class="dt">max_conns_per_process</span> <span class="op">=</span> <span class="dv">50</span></span>
-<span id="cb11-7"><a href="#cb11-7" aria-hidden="true" tabindex="-1"></a><span class="dt">max_processes</span> <span class="op">=</span> <span class="dv">5</span></span>
-<span id="cb11-8"><a href="#cb11-8" aria-hidden="true" tabindex="-1"></a><span class="dt">min_processes</span> <span class="op">=</span> <span class="dv">1</span></span>
-<span id="cb11-9"><a href="#cb11-9" aria-hidden="true" tabindex="-1"></a><span class="dt">read_timeout</span> <span class="op">=</span> <span class="dv">30</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb12"><pre class="sourceCode toml code-with-copy"><code class="sourceCode toml"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a><span class="kw">[connect.runtime]</span></span>
+<span id="cb12-2"><a href="#cb12-2" aria-hidden="true" tabindex="-1"></a><span class="dt">connection_timeout</span> <span class="op">=</span> <span class="dv">5</span></span>
+<span id="cb12-3"><a href="#cb12-3" aria-hidden="true" tabindex="-1"></a><span class="dt">idle_timeout</span> <span class="op">=</span> <span class="dv">120</span></span>
+<span id="cb12-4"><a href="#cb12-4" aria-hidden="true" tabindex="-1"></a><span class="dt">init_timeout</span> <span class="op">=</span> <span class="dv">60</span></span>
+<span id="cb12-5"><a href="#cb12-5" aria-hidden="true" tabindex="-1"></a><span class="dt">load_factor</span> <span class="op">=</span> <span class="fl">0.5</span></span>
+<span id="cb12-6"><a href="#cb12-6" aria-hidden="true" tabindex="-1"></a><span class="dt">max_conns_per_process</span> <span class="op">=</span> <span class="dv">50</span></span>
+<span id="cb12-7"><a href="#cb12-7" aria-hidden="true" tabindex="-1"></a><span class="dt">max_processes</span> <span class="op">=</span> <span class="dv">5</span></span>
+<span id="cb12-8"><a href="#cb12-8" aria-hidden="true" tabindex="-1"></a><span class="dt">min_processes</span> <span class="op">=</span> <span class="dv">1</span></span>
+<span id="cb12-9"><a href="#cb12-9" aria-hidden="true" tabindex="-1"></a><span class="dt">read_timeout</span> <span class="op">=</span> <span class="dv">30</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 </section>
 </section>
 </section>
