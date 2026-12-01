@@ -6,6 +6,12 @@ import { GUID } from "@posit-dev/connect-api";
 const executeCommand = vi.fn();
 const showWarningMessage = vi.fn();
 const getCurrentUser = vi.fn();
+const showInputBox = vi.fn();
+const testAuthentication = vi.fn();
+
+vi.mock("src/utils/testCredentials", () => ({
+  testAuthentication: (...args: unknown[]) => testAuthentication(...args),
+}));
 
 vi.mock("@posit-dev/connect-api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@posit-dev/connect-api")>()),
@@ -51,6 +57,7 @@ vi.mock("vscode", () => {
     window: {
       showInformationMessage: vi.fn(),
       showWarningMessage: (...args: unknown[]) => showWarningMessage(...args),
+      showInputBox: (...args: unknown[]) => showInputBox(...args),
     },
     workspace: { getConfiguration: () => ({ get: () => undefined }) },
   };
@@ -147,7 +154,30 @@ beforeEach(() => {
   showWarningMessage.mockReset();
   getCurrentUser.mockReset();
   getCurrentUser.mockResolvedValue({ username: "me" });
+  showInputBox.mockReset();
+  testAuthentication.mockReset();
+  testAuthentication.mockResolvedValue({
+    user: { username: "me" },
+    error: null,
+  });
 });
+
+const API_KEY = "abcdefghijklmnopqrstuvwxyz012345";
+
+// Types `value` into the API key input box: returns it if validateInput
+// accepts it, or undefined (as if the user gave up) if not.
+function typeApiKey(value: string | undefined) {
+  showInputBox.mockImplementation(
+    async (opts: {
+      validateInput: (v: string) => Promise<string | undefined>;
+    }) => {
+      if (value === undefined) {
+        return undefined;
+      }
+      return (await opts.validateInput(value)) ? undefined : value;
+    },
+  );
+}
 
 describe("sessionFromCredential", () => {
   test("uses the API key for API key credentials", () => {
@@ -395,7 +425,7 @@ describe("PublisherAuthProvider.createSession", () => {
       Commands.HomeView.AddCredential,
       "https://connect.example.com",
       ServerType.CONNECT,
-      "browser",
+      "oauthOrApiKey",
     );
     expect(session.id).toBe(created.guid);
   });
@@ -412,7 +442,7 @@ describe("PublisherAuthProvider.createSession", () => {
       Commands.HomeView.AddCredential,
       "https://a.example.com",
       ServerType.CONNECT,
-      "browser",
+      "oauthOrApiKey",
     );
   });
 
@@ -426,7 +456,7 @@ describe("PublisherAuthProvider.createSession", () => {
       Commands.HomeView.AddCredential,
       undefined,
       ServerType.CONNECT,
-      "browser",
+      "oauthOrApiKey",
     );
   });
 
@@ -441,11 +471,9 @@ describe("PublisherAuthProvider.createSession", () => {
     );
   });
 
-  test("rejects when the new credential cannot be shared", async () => {
+  test("rejects when the new credential cannot be shared (Snowflake)", async () => {
     const created = credentialFactory.build({
-      apiKey: "",
-      token: "tok",
-      privateKey: "key",
+      serverType: ServerType.SNOWFLAKE,
     });
     const { state, provider } = makeProvider([]);
     executeCommand.mockImplementation(async () => {
@@ -545,16 +573,138 @@ describe("PublisherAuthProvider.createSession for an existing credential", () =>
     });
   });
 
-  test("rejects, leaving the credential alone, when the server has no OAuth", async () => {
+  test("asks for an API key when the server has no OAuth", async () => {
+    const cred = credentialFactory.build({
+      url: "https://connect.example.com",
+      apiKey: "",
+      token: "tok",
+      privateKey: "key",
+    });
+    const { state, provider, events } = makeProvider([cred]);
+    forServer.mockResolvedValue(undefined);
+    typeApiKey(API_KEY);
+
+    const session = await provider.createSession([cred.url]);
+
+    expect(showInputBox).toHaveBeenCalledOnce();
+    expect(showInputBox.mock.calls[0]![0].prompt).toContain(
+      "does not support browser sign-in (OAuth)",
+    );
+    expect(testAuthentication).toHaveBeenCalledWith(
+      expect.objectContaining({ url: cred.url, apiKey: API_KEY }),
+    );
+    expect(session.accessToken).toBe(API_KEY);
+    expect(session.scopes).toContain(AUTH_SCHEME_KEY);
+    expect(state.stored[0]).toMatchObject({
+      guid: cred.guid,
+      name: cred.name,
+      apiKey: API_KEY,
+      token: "",
+      privateKey: "",
+      oauthClientId: "",
+      accessToken: "",
+    });
+    expect(events.at(-1)?.added?.map((s) => s.id)).toEqual([cred.guid]);
+  });
+
+  test("asks for an API key when OAuth sign-in is unavailable", async () => {
+    const cred = credentialFactory.build({
+      url: "https://connect.example.com",
+      apiKey: "",
+      token: "tok",
+      privateKey: "key",
+    });
+    const { state, provider } = makeProvider([cred]);
+    const { OAuthTransportUnavailableError } = await import("src/auth/oauth");
+    forServer.mockResolvedValue({
+      authenticate: () => Promise.reject(new OAuthTransportUnavailableError()),
+    });
+    typeApiKey(API_KEY);
+
+    const session = await provider.createSession([cred.url]);
+
+    expect(showInputBox.mock.calls[0]![0].prompt).toContain(
+      "does not advertise device authorization",
+    );
+    expect(session.accessToken).toBe(API_KEY);
+    expect(state.stored[0]).toMatchObject({ apiKey: API_KEY, token: "" });
+  });
+
+  test("rejects, leaving the credential alone, when the user cancels the API key prompt", async () => {
     const cred = credentialFactory.build({
       url: "https://connect.example.com",
     });
     const { state, provider } = makeProvider([cred]);
     forServer.mockResolvedValue(undefined);
+    typeApiKey(undefined);
     await expect(provider.createSession([cred.url])).rejects.toThrow(
-      "does not support browser sign-in",
+      "canceled",
     );
     expect(state.credentialsService.update).not.toHaveBeenCalled();
+  });
+
+  test("does not accept an API key that fails to authenticate", async () => {
+    const cred = credentialFactory.build({
+      url: "https://connect.example.com",
+    });
+    const { state, provider } = makeProvider([cred]);
+    forServer.mockResolvedValue(undefined);
+    testAuthentication.mockResolvedValue({
+      user: null,
+      error: { msg: "Unauthorized." },
+    });
+    let validation: string | undefined;
+    showInputBox.mockImplementation(
+      async (opts: {
+        validateInput: (v: string) => Promise<string | undefined>;
+      }) => {
+        validation = await opts.validateInput(API_KEY);
+        return undefined;
+      },
+    );
+    await expect(provider.createSession([cred.url])).rejects.toThrow(
+      "canceled",
+    );
+    expect(validation).toContain("Unauthorized.");
+    expect(state.credentialsService.update).not.toHaveBeenCalled();
+  });
+
+  test("asks before saving an API key for a different user", async () => {
+    const cred = credentialFactory.build({
+      url: "https://connect.example.com",
+    });
+    const { state, provider } = makeProvider([cred]);
+    forServer.mockResolvedValue(undefined);
+    testAuthentication.mockResolvedValue({
+      user: { username: "someone-else" },
+      error: null,
+    });
+    typeApiKey(API_KEY);
+
+    showWarningMessage.mockResolvedValueOnce(undefined);
+    await expect(provider.createSession([cred.url])).rejects.toThrow(
+      "canceled",
+    );
+    expect(showWarningMessage).toHaveBeenCalledOnce();
+    expect(state.credentialsService.update).not.toHaveBeenCalled();
+  });
+
+  test("waits for a token refresh in flight before saving the API key", async () => {
+    const cred = oauthCredential({ url: "https://connect.example.com" });
+    const { state, provider } = makeProvider([cred]);
+    forServer.mockResolvedValue(undefined);
+    typeApiKey(API_KEY);
+    const order: string[] = [];
+    state.credentialsService.waitForPendingRefresh.mockImplementation(() => {
+      order.push("wait");
+      return Promise.resolve();
+    });
+    state.credentialsService.update.mockImplementationOnce(() => {
+      order.push("update");
+      return Promise.resolve();
+    });
+    await provider.createSession([cred.url]).catch(() => undefined);
+    expect(order).toEqual(["wait", "update"]);
   });
 
   test("rejects when the user cancels sign-in", async () => {

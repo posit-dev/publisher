@@ -14,7 +14,7 @@ import {
   getServerType,
   isConnectCloud,
 } from "../utils/multiStepHelpers";
-import { newConnectCredential } from "./newConnectCredential";
+import { AuthMethodHint, newConnectCredential } from "./newConnectCredential";
 import { newConnectCloudCredential } from "./newConnectCloudCredential";
 import { CredentialsService } from "src/credentials/service";
 
@@ -39,7 +39,7 @@ export async function newCredential(
   // (e.g. the addCredential agent tool inferred it from context).
   startingServerType?: ServerType,
   // Forwarded to the Connect flow; see newConnectCredential for its meaning.
-  authMethodHint?: "browser" | "apiKey",
+  authMethodHint?: AuthMethodHint,
   // Forwarded to the Connect flow; see newConnectCredential for its meaning.
   trustServerUrl = false,
 ): Promise<Credential | undefined> {

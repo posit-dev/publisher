@@ -15,7 +15,8 @@ import {
 } from "vscode";
 import { Credential } from "./api";
 import { ServerType } from "./api/types/contentRecords";
-import { signInAgain } from "./auth/signInAgain";
+import { signInAgain, SignInAgainUnavailableError } from "./auth/signInAgain";
+import { signInWithApiKey } from "./auth/signInWithApiKey";
 import { Commands } from "./constants";
 import { isAccessTokenExpiring } from "./credentials/service";
 import { logger } from "./logging";
@@ -189,8 +190,13 @@ export class PublisherAuthProvider
   // one per server is allowed), signs in to it again and updates it in place:
   // that's what forceNewSession asks for, and it's also how a credential that
   // can't be shared (token + private key) gets upgraded. Otherwise runs the
-  // regular New Credential flow (browser sign-in), pre-filling the server URL
-  // when the caller targeted one.
+  // regular New Credential flow, pre-filling the server URL when the caller
+  // targeted one.
+  //
+  // Either way, the result is a credential other extensions can use: browser
+  // sign-in with OAuth, or, if the server can't do OAuth, an API key. Unlike
+  // Publisher's own New Credential flow, it never falls back to token +
+  // private key.
   async createSession(
     scopes: readonly string[],
     options?: AuthenticationProviderSessionOptions,
@@ -215,7 +221,7 @@ export class PublisherAuthProvider
       Commands.HomeView.AddCredential,
       serverUrl,
       ServerType.CONNECT,
-      "browser",
+      "oauthOrApiKey",
     );
     if (outcome?.status === "unavailable") {
       throw new Error(outcome.reason);
@@ -231,15 +237,17 @@ export class PublisherAuthProvider
     );
     const session = cred ? sessionFromCredential(cred) : undefined;
     if (!session) {
+      // Only Snowflake credentials should get here.
       throw new Error(
-        `The credential "${outcome.credentialName}" was created, but it cannot be shared with other extensions. Sign in with a browser (OAuth) or an API key instead.`,
+        `The credential "${outcome.credentialName}" was created, but it cannot be shared with other extensions.`,
       );
     }
     return session;
   }
 
   // Signs in again with the browser (OAuth) and updates the credential in
-  // place; see signInAgain().
+  // place; see signInAgain(). If the server can't do OAuth, asks for an API
+  // key instead; see signInWithApiKey().
   private async reauthenticate(
     cred: Credential,
   ): Promise<AuthenticationSession> {
@@ -254,12 +262,29 @@ export class PublisherAuthProvider
 
     // An empty view id shows progress in the window status bar; the Publisher
     // view may not be visible.
-    const updated = await signInAgain(
-      this.state.credentialsService,
-      cred,
-      "",
-      !verifyCertificates(),
-    );
+    const insecure = !verifyCertificates();
+    let updated: boolean;
+    try {
+      updated = await signInAgain(
+        this.state.credentialsService,
+        cred,
+        "",
+        insecure,
+      );
+    } catch (error: unknown) {
+      if (!(error instanceof SignInAgainUnavailableError)) {
+        throw error;
+      }
+      logger.info(
+        `OAuth is not available for ${cred.url} (${error.detail}); asking for an API key`,
+      );
+      updated = await signInWithApiKey(
+        this.state.credentialsService,
+        cred,
+        `${cred.url} ${error.detail}.`,
+        insecure,
+      );
+    }
     if (!updated) {
       throw new Error("Sign in to Posit Connect was canceled.");
     }

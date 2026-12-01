@@ -147,6 +147,7 @@ import {
   newCredential,
   UnavailablePlatformError,
 } from "src/multiStepInputs/newCredential";
+import type { AuthMethodHint } from "src/multiStepInputs/newConnectCredential";
 import { PublisherState } from "src/state";
 import { throttleWithLastPending } from "src/utils/throttle";
 import { showAssociateGUID } from "src/actions/showAssociateGUID";
@@ -2036,7 +2037,7 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
   public addCredential = async (
     startingServerUrl?: string,
     startingServerType?: ServerType,
-    authMethodHint?: "browser" | "apiKey",
+    authMethodHint?: AuthMethodHint,
     // Only true for the addCredential agent tool, which already confirmed
     // the URL with the user before calling in. Human entry points (the "+"
     // button, "Add credential for this deployment") must still see the

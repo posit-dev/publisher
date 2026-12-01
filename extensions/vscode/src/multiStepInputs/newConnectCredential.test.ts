@@ -27,6 +27,8 @@ const stepControl = { quickPickLabel: "API Key" };
 // Records which steps actually showed an input box, so tests can assert the
 // auto-proceed fast path skipped (or fell back to) the interactive prompt.
 const shownInputBoxSteps: string[] = [];
+// The prompt each input box showed, keyed by step name.
+const shownInputBoxPrompts: Record<string, string> = {};
 
 // Mock the MultiStepInput module with a real step-through implementation
 vi.mock("./multiStepHelper", () => {
@@ -45,8 +47,9 @@ vi.mock("./multiStepHelper", () => {
           while (currentStep) {
             const stepName = currentStep.name || "";
             const mockInput = {
-              showInputBox: vi.fn(() => {
+              showInputBox: vi.fn((params?: { prompt?: string }) => {
                 shownInputBoxSteps.push(stepName);
+                shownInputBoxPrompts[stepName] = params?.prompt ?? "";
                 const value = inputBoxResponses[stepName] || "mocked-value";
                 return Promise.resolve(value);
               }),
@@ -287,6 +290,9 @@ function resetMutableMocks(): void {
   vi.clearAllMocks();
   stepControl.quickPickLabel = "API Key";
   shownInputBoxSteps.length = 0;
+  for (const key of Object.keys(shownInputBoxPrompts)) {
+    delete shownInputBoxPrompts[key];
+  }
 
   vi.mocked(fetchSnowflakeConnections)
     .mockReset()
@@ -724,6 +730,111 @@ describe("newConnectCredential authMethodHint", () => {
         oauthClientId: undefined,
       }),
     );
+  });
+
+  test('"oauthOrApiKey" hint signs in with OAuth when the server advertises it', async () => {
+    oauthStepperMocks.discoverOAuthMetadata.mockResolvedValue({
+      token_endpoint: "https://connect.example.com/oauth/v1/token",
+      authorization_endpoint: "https://connect.example.com/oauth/v1/authorize",
+    });
+    oauthStepperMocks.authenticate.mockResolvedValue({
+      oauthClientId: "client-abc",
+      accessToken: "at",
+      refreshToken: "rt",
+      tokenExpiresAt: "2099-01-01T00:00:00.000Z",
+      userName: "publisher1",
+    });
+
+    await newConnectCredential(
+      "test-view-id",
+      "Create a New Credential",
+      mockCredentialsService as unknown as import("src/credentials/service").CredentialsService,
+      "https://connect.example.com",
+      undefined,
+      "oauthOrApiKey",
+    );
+
+    expect(oauthStepperMocks.authenticate).toHaveBeenCalledTimes(1);
+    expect(mockCredentialsServiceCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        oauthClientId: "client-abc",
+        apiKey: undefined,
+      }),
+    );
+  });
+
+  test('"oauthOrApiKey" hint asks for an API key, not a token, when the server has no OAuth', async () => {
+    oauthStepperMocks.discoverOAuthMetadata.mockResolvedValue(null);
+
+    await newConnectCredential(
+      "test-view-id",
+      "Create a New Credential",
+      mockCredentialsService as unknown as import("src/credentials/service").CredentialsService,
+      "https://connect.example.com",
+      undefined,
+      "oauthOrApiKey",
+    );
+
+    expect(tokenActivatorMocks.activateToken).not.toHaveBeenCalled();
+    expect(shownInputBoxPrompts["inputAPIKey"]).toContain(
+      "does not support browser sign-in (OAuth)",
+    );
+    expect(mockCredentialsServiceCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        apiKey: "mock-api-key-value",
+        token: undefined,
+        privateKey: undefined,
+        oauthClientId: undefined,
+      }),
+    );
+  });
+
+  test('"oauthOrApiKey" hint asks for an API key when OAuth sign-in is unavailable', async () => {
+    oauthStepperMocks.discoverOAuthMetadata.mockResolvedValue({
+      token_endpoint: "https://connect.example.com/oauth/v1/token",
+      authorization_endpoint: "https://connect.example.com/oauth/v1/authorize",
+    });
+    const { OAuthTransportUnavailableError } = await import("src/auth/oauth");
+    oauthStepperMocks.authenticate.mockRejectedValue(
+      new OAuthTransportUnavailableError("missingRegistrationEndpoint"),
+    );
+
+    await newConnectCredential(
+      "test-view-id",
+      "Create a New Credential",
+      mockCredentialsService as unknown as import("src/credentials/service").CredentialsService,
+      "https://connect.example.com",
+      undefined,
+      "oauthOrApiKey",
+    );
+
+    expect(oauthStepperMocks.authenticate).toHaveBeenCalledTimes(1);
+    expect(tokenActivatorMocks.activateToken).not.toHaveBeenCalled();
+    expect(shownInputBoxPrompts["inputAPIKey"]).toContain(
+      "does not support browser sign-in (OAuth)",
+    );
+    expect(mockCredentialsServiceCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        apiKey: "mock-api-key-value",
+        token: undefined,
+        privateKey: undefined,
+        oauthClientId: undefined,
+        accessToken: undefined,
+      }),
+    );
+  });
+
+  test('"apiKey" hint shows the API key prompt without a reason', async () => {
+    await newConnectCredential(
+      "test-view-id",
+      "Create a New Credential",
+      mockCredentialsService as unknown as import("src/credentials/service").CredentialsService,
+      "https://connect.example.com",
+      undefined,
+      "apiKey",
+    );
+
+    expect(shownInputBoxPrompts["inputAPIKey"]).toMatch(/^The API key/);
   });
 });
 

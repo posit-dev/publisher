@@ -12,7 +12,16 @@ import { logger } from "src/logging";
 import { ConnectOAuthActivator, OAuthTransportUnavailableError } from "./oauth";
 
 /** The server can't do browser (OAuth) sign-in, so the credential can't be updated. */
-export class SignInAgainUnavailableError extends Error {}
+export class SignInAgainUnavailableError extends Error {
+  constructor(
+    message: string,
+    /** Why OAuth isn't available, e.g. "does not support browser sign-in (OAuth)". */
+    public readonly detail: string,
+  ) {
+    super(message);
+    this.name = "SignInAgainUnavailableError";
+  }
+}
 
 /**
  * Runs browser (OAuth) sign-in for an existing Connect credential and stores
@@ -39,6 +48,7 @@ export async function signInAgain(
   const unavailable = (detail: string) =>
     new SignInAgainUnavailableError(
       `${cred.url} ${detail}, so Publisher cannot sign in to it again. The credential "${cred.name}" was not changed. To use an API key instead, delete the credential in Publisher and add it again.`,
+      detail,
     );
 
   const activator = await ConnectOAuthActivator.forServer(
@@ -69,17 +79,8 @@ export async function signInAgain(
     throw error;
   }
 
-  const previous = await previousUser;
-  if (previous && result.userName && previous !== result.userName) {
-    const update = "Update Credential";
-    const choice = await window.showWarningMessage(
-      `You signed in to ${cred.url} as "${result.userName}", but the credential "${cred.name}" is for "${previous}". If you update it, deployments that use it will be made as "${result.userName}".`,
-      { modal: true },
-      update,
-    );
-    if (choice !== update) {
-      return false;
-    }
+  if (!(await confirmUserChange(cred, await previousUser, result.userName))) {
+    return false;
   }
 
   // Let a token refresh that's in flight finish first, so it can't write its
@@ -97,9 +98,33 @@ export async function signInAgain(
   return true;
 }
 
-// The username the credential authenticates as, or undefined if that can't be
-// found out (e.g. its session has expired).
-async function currentUserName(
+/**
+ * If the user signed in as a different Connect user than the credential
+ * belonged to, asks before updating it, since deployments that use it would
+ * then be made as that user. Returns whether to go ahead.
+ */
+export async function confirmUserChange(
+  cred: Credential,
+  previous: string | undefined,
+  next: string | undefined,
+): Promise<boolean> {
+  if (!previous || !next || previous === next) {
+    return true;
+  }
+  const update = "Update Credential";
+  const choice = await window.showWarningMessage(
+    `You signed in to ${cred.url} as "${next}", but the credential "${cred.name}" is for "${previous}". If you update it, deployments that use it will be made as "${next}".`,
+    { modal: true },
+    update,
+  );
+  return choice === update;
+}
+
+/**
+ * The username the credential authenticates as, or undefined if that can't be
+ * found out (e.g. its session has expired).
+ */
+export async function currentUserName(
   service: CredentialsService,
   cred: Credential,
   insecure: boolean,
