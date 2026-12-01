@@ -4,8 +4,18 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { GUID } from "@posit-dev/connect-api";
 
 const executeCommand = vi.fn();
+const showWarningMessage = vi.fn();
+const getCurrentUser = vi.fn();
+
+vi.mock("@posit-dev/connect-api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@posit-dev/connect-api")>()),
+  ConnectAPI: class {
+    getCurrentUser = getCurrentUser;
+  },
+}));
 
 vi.mock("src/logging");
+vi.mock("src/utils/userAgent", () => ({ getUserAgent: () => "test" }));
 
 const forServer = vi.fn();
 vi.mock("src/auth/oauth", () => {
@@ -38,7 +48,10 @@ vi.mock("vscode", () => {
     commands: {
       executeCommand: (...args: unknown[]) => executeCommand(...args),
     },
-    window: { showInformationMessage: vi.fn() },
+    window: {
+      showInformationMessage: vi.fn(),
+      showWarningMessage: (...args: unknown[]) => showWarningMessage(...args),
+    },
     workspace: { getConfiguration: () => ({ get: () => undefined }) },
   };
 });
@@ -81,9 +94,10 @@ function mockState(stored: Credential[]) {
       const oldCredentials = state.credentials;
       state.credentials = state.stored.map((x) => ({ ...x }));
       emitter.fire({ oldCredentials });
-      return Promise.resolve();
+      return Promise.resolve(true);
     }),
     credentialsService: {
+      waitForPendingRefresh: vi.fn(() => Promise.resolve()),
       update: vi.fn((guid: string, patch: Partial<Credential>) => {
         state.stored = state.stored.map((x) =>
           x.guid === guid ? { ...x, ...patch } : x,
@@ -130,6 +144,9 @@ function makeProvider(stored: Credential[]) {
 beforeEach(() => {
   executeCommand.mockReset();
   forServer.mockReset();
+  showWarningMessage.mockReset();
+  getCurrentUser.mockReset();
+  getCurrentUser.mockResolvedValue({ username: "me" });
 });
 
 describe("sessionFromCredential", () => {
@@ -191,6 +208,17 @@ describe("PublisherAuthProvider.getSessions", () => {
 
     await provider.getSessions();
     expect(state.refreshCredentials).toHaveBeenCalledTimes(1);
+  });
+
+  test("tries loading again if the first load failed", async () => {
+    const cred = credentialFactory.build();
+    const { state, provider } = makeProvider([cred]);
+    state.refreshCredentials.mockResolvedValueOnce(false);
+
+    expect(await provider.getSessions()).toEqual([]);
+    const sessions = await provider.getSessions();
+    expect(sessions.map((s) => s.id)).toEqual([cred.guid]);
+    expect(state.refreshCredentials).toHaveBeenCalledTimes(2);
   });
 
   test("skips credentials that cannot be shared", async () => {
@@ -259,6 +287,7 @@ describe("PublisherAuthProvider.getSessions", () => {
         url: cred.url,
         oauthClientId: "client-id",
         refreshToken: "refresh-token",
+        accessToken: "access-token",
       },
       false,
     );
@@ -538,6 +567,62 @@ describe("PublisherAuthProvider.createSession for an existing credential", () =>
       "canceled",
     );
     expect(state.credentialsService.update).not.toHaveBeenCalled();
+  });
+
+  test("waits for a token refresh in flight before saving the new tokens", async () => {
+    const cred = oauthCredential({ url: "https://connect.example.com" });
+    const { state, provider } = makeProvider([cred]);
+    forServer.mockResolvedValue({
+      authenticate: () => Promise.resolve(signIn),
+    });
+    const order: string[] = [];
+    state.credentialsService.waitForPendingRefresh.mockImplementation(() => {
+      order.push("wait");
+      return Promise.resolve();
+    });
+    state.credentialsService.update.mockImplementationOnce(() => {
+      order.push("update");
+      return Promise.resolve();
+    });
+    await provider.createSession([cred.url]);
+    expect(state.credentialsService.waitForPendingRefresh).toHaveBeenCalledWith(
+      cred.guid,
+    );
+    expect(order).toEqual(["wait", "update"]);
+  });
+
+  test("asks before updating when a different user signs in", async () => {
+    const cred = credentialFactory.build({
+      url: "https://connect.example.com",
+    });
+    const { state, provider } = makeProvider([cred]);
+    forServer.mockResolvedValue({
+      authenticate: () => Promise.resolve(signIn),
+    });
+    getCurrentUser.mockResolvedValue({ username: "someone-else" });
+
+    showWarningMessage.mockResolvedValueOnce(undefined);
+    await expect(provider.createSession([cred.url])).rejects.toThrow(
+      "canceled",
+    );
+    expect(showWarningMessage).toHaveBeenCalledOnce();
+    expect(state.credentialsService.update).not.toHaveBeenCalled();
+
+    showWarningMessage.mockResolvedValueOnce("Update Credential");
+    const session = await provider.createSession([cred.url]);
+    expect(session.accessToken).toBe("new-access");
+  });
+
+  test("updates without asking when the previous user is unknown", async () => {
+    const cred = oauthCredential({ url: "https://connect.example.com" });
+    const { provider } = makeProvider([cred]);
+    forServer.mockResolvedValue({
+      authenticate: () => Promise.resolve(signIn),
+    });
+    getCurrentUser.mockRejectedValue(new Error("session expired"));
+    const session = await provider.createSession([cred.url]);
+    expect(session.accessToken).toBe("new-access");
+    expect(showWarningMessage).not.toHaveBeenCalled();
   });
 
   test("rejects for a Snowflake credential", async () => {

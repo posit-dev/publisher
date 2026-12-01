@@ -51,10 +51,7 @@ import {
   SessionExpiredError,
 } from "@posit-dev/connect-api";
 import type { Integration } from "@posit-dev/connect-api";
-import {
-  ConnectOAuthActivator,
-  OAuthTransportUnavailableError,
-} from "src/auth/oauth";
+import { signInAgain, SignInAgainUnavailableError } from "src/auth/signInAgain";
 import {
   ConnectCloudAPI,
   ContentID,
@@ -776,40 +773,22 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
       return;
     }
 
-    const activator = await ConnectOAuthActivator.forServer(
-      credential.url,
-      Views.HomeView,
-      !extensionSettings.verifyCertificates(),
-    );
-    if (!activator) {
-      window.showErrorMessage(
-        `${credential.url} no longer supports OAuth sign-in.`,
-      );
-      return;
-    }
-
     try {
-      const result = await activator.authenticate();
-      await this.state.credentialsService.update(credential.guid, {
-        oauthClientId: result.oauthClientId,
-        accessToken: result.accessToken,
-        refreshToken: result.refreshToken,
-        tokenExpiresAt: result.tokenExpiresAt,
-      });
-      await this.refreshCredentials();
-    } catch (reauthErr) {
-      if (reauthErr instanceof OAuthTransportUnavailableError) {
-        const missingCapability =
-          reauthErr.reason === "missingRegistrationEndpoint"
-            ? "dynamic client registration"
-            : "device authorization";
-        window.showErrorMessage(
-          `OAuth reauthentication is unavailable for ${credential.url} because the server does not advertise ${missingCapability}. The existing credential was not changed; create a new credential to use legacy browser sign-in or an API key.`,
-        );
+      const updated = await signInAgain(
+        this.state.credentialsService,
+        credential,
+        Views.HomeView,
+        !extensionSettings.verifyCertificates(),
+      );
+      if (!updated) {
         return;
       }
+      await this.refreshCredentials();
+    } catch (reauthErr) {
       window.showErrorMessage(
-        `Sign-in failed: ${getMessageFromError(reauthErr)}`,
+        reauthErr instanceof SignInAgainUnavailableError
+          ? reauthErr.message
+          : `Sign-in failed: ${getMessageFromError(reauthErr)}`,
       );
       return;
     }
@@ -2695,7 +2674,7 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
   ) => {
     try {
       await showProgress("Refreshing Data", Views.HomeView, async () => {
-        const apis: Promise<void>[] = [this.state.refreshCredentials()];
+        const apis: Promise<unknown>[] = [this.state.refreshCredentials()];
         if (forceAll) {
           // we have been told to refresh everything
           apis.push(this.state.refreshContentRecords());

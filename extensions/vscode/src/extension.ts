@@ -23,6 +23,7 @@ import { configureQuartoLookup } from "src/utils/quartoBinary";
 import { getQuartoExtensionPath } from "src/utils/quartoExtension";
 import { PublisherAuthProvider } from "./authProvider";
 import { logger } from "./logging";
+import { verifyCertificates } from "./settings";
 import { copySystemInfoCommand } from "src/commands";
 import { registerLLMTooling } from "./llm";
 import {
@@ -218,13 +219,7 @@ export function deactivate() {
 }
 
 export const extensionSettings = {
-  verifyCertificates(): boolean {
-    // get value from extension configuration - defaults to true
-    const configuration = workspace.getConfiguration("positPublisher");
-    const value: boolean | undefined =
-      configuration.get<boolean>("verifyCertificates");
-    return value !== undefined ? value : true;
-  },
+  verifyCertificates,
   async defaultConnectServer(): Promise<string> {
     const configuration = workspace.getConfiguration("positPublisher");
     let value: string | undefined = configuration.get<string>(

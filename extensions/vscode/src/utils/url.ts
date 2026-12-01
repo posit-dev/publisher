@@ -21,6 +21,11 @@ export const normalizeURL = (input: string): string => {
   return result;
 };
 
+// Whether two URLs name the same server, the way credentials are matched to
+// deployments: case-insensitive, ignoring a trailing slash.
+export const sameServerURL = (a: string, b: string): boolean =>
+  normalizeURL(a).toLowerCase() === normalizeURL(b).toLowerCase();
+
 const isMatchingURL = (input: string, regex: RegExp) => {
   const guid = extractGUID(input)?.at(0);
   const guidlessInput = guid ? (input.split(guid)[0] ?? "") : "";

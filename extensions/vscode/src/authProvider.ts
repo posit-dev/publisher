@@ -12,20 +12,18 @@ import {
   Event,
   EventEmitter,
   window,
-  workspace,
 } from "vscode";
 import { Credential } from "./api";
 import { ServerType } from "./api/types/contentRecords";
-import {
-  ConnectOAuthActivator,
-  OAuthTransportUnavailableError,
-} from "./auth/oauth";
+import { signInAgain } from "./auth/signInAgain";
 import { Commands } from "./constants";
 import { isAccessTokenExpiring } from "./credentials/service";
 import { logger } from "./logging";
+import { verifyCertificates } from "./settings";
 import { PublisherState } from "./state";
 import { getSummaryStringFromError } from "./utils/errors";
 import { isConnectLike } from "./utils/serverUrl";
+import { sameServerURL } from "./utils/url";
 import type { AddCredentialOutcome } from "./views/homeView";
 
 // AuthenticationProvider identifiers. The main identifier is exposed to other
@@ -86,25 +84,8 @@ export function sessionFromCredential(
   };
 }
 
-// Mirrors extensionSettings.verifyCertificates(), which isn't imported here to
-// avoid pulling in the whole extension entry point.
-function isInsecure(): boolean {
-  return !(
-    workspace
-      .getConfiguration("positPublisher")
-      .get<boolean>("verifyCertificates") ?? true
-  );
-}
-
 function isUrlScope(scope: string): boolean {
   return /^https?:\/\//i.test(scope);
-}
-
-// Compares server URLs the same way PublisherState matches credentials to
-// deployments: case-insensitive, ignoring a trailing slash.
-function sameServer(a: string, b: string): boolean {
-  const norm = (u: string) => u.replace(/\/+$/, "").toLowerCase();
-  return norm(a) === norm(b);
 }
 
 // An unknown expiry counts as not expiring; the consumer will get a 401 and
@@ -182,7 +163,7 @@ export class PublisherAuthProvider
       (x) => sessionFromCredential(x) !== undefined,
     );
     if (serverUrl) {
-      creds = creds.filter((x) => sameServer(x.url, serverUrl));
+      creds = creds.filter((x) => sameServerURL(x.url, serverUrl));
     }
 
     if (await this.refreshExpiringTokens(creds)) {
@@ -218,7 +199,7 @@ export class PublisherAuthProvider
     if (serverUrl) {
       await this.ensureLoaded();
       const existing = this.state.credentials.find(
-        (x) => isConnectLike(x.serverType) && sameServer(x.url, serverUrl),
+        (x) => isConnectLike(x.serverType) && sameServerURL(x.url, serverUrl),
       );
       if (existing) {
         return this.reauthenticate(existing);
@@ -257,10 +238,8 @@ export class PublisherAuthProvider
     return session;
   }
 
-  // Runs browser (OAuth) sign-in for an existing credential and stores the new
-  // tokens on it, keeping its GUID and name so deployments that use it keep
-  // working. Any API key or token + private key on it is replaced, since
-  // OAuth takes precedence and keeping both would be confusing.
+  // Signs in again with the browser (OAuth) and updates the credential in
+  // place; see signInAgain().
   private async reauthenticate(
     cred: Credential,
   ): Promise<AuthenticationSession> {
@@ -273,42 +252,24 @@ export class PublisherAuthProvider
       `Signing in again for Connect auth session, name=${cred.name} url=${cred.url}`,
     );
 
-    const unsupported = `${cred.url} does not support browser sign-in (OAuth), so Publisher cannot sign in to it again. To use a different API key, delete the credential "${cred.name}" in Publisher and add it again.`;
     // An empty view id shows progress in the window status bar; the Publisher
     // view may not be visible.
-    const activator = await ConnectOAuthActivator.forServer(
-      cred.url,
+    const updated = await signInAgain(
+      this.state.credentialsService,
+      cred,
       "",
-      isInsecure(),
+      !verifyCertificates(),
     );
-    if (!activator) {
-      throw new Error(unsupported);
+    if (!updated) {
+      throw new Error("Sign in to Posit Connect was canceled.");
     }
-    let result;
-    try {
-      result = await activator.authenticate();
-    } catch (error: unknown) {
-      if (error instanceof OAuthTransportUnavailableError) {
-        throw new Error(unsupported, { cause: error });
-      }
-      throw error;
-    }
-
-    await this.state.credentialsService.update(cred.guid, {
-      oauthClientId: result.oauthClientId,
-      accessToken: result.accessToken,
-      refreshToken: result.refreshToken,
-      tokenExpiresAt: result.tokenExpiresAt,
-      apiKey: "",
-      token: "",
-      privateKey: "",
-    });
+    this.lastRefreshFailure.delete(cred.guid);
     // Fires "changed" (or "added", if the credential couldn't be shared
     // before).
     await this.state.refreshCredentials({ silent: true });
 
-    const updated = this.state.credentials.find((x) => x.guid === cred.guid);
-    const session = updated ? sessionFromCredential(updated) : undefined;
+    const fresh = this.state.credentials.find((x) => x.guid === cred.guid);
+    const session = fresh ? sessionFromCredential(fresh) : undefined;
     if (!session) {
       throw new Error(`Sign in to ${cred.url} failed.`);
     }
@@ -342,11 +303,19 @@ export class PublisherAuthProvider
     await this.state.refreshCredentials({ silent: true });
   }
 
-  private ensureLoaded(): Promise<void> {
+  // Loads credentials on the first request. If that load fails, the next
+  // request tries again.
+  private async ensureLoaded(): Promise<void> {
     if (!this.initialLoad) {
-      this.initialLoad = this.state.refreshCredentials({ silent: true });
+      this.initialLoad = this.state
+        .refreshCredentials({ silent: true })
+        .then((ok) => {
+          if (!ok) {
+            this.initialLoad = undefined;
+          }
+        });
     }
-    return this.initialLoad;
+    await this.initialLoad;
   }
 
   private targetServerUrl(
@@ -384,8 +353,9 @@ export class PublisherAuthProvider
           url: cred.url,
           oauthClientId: cred.oauthClientId,
           refreshToken: cred.refreshToken,
+          accessToken: cred.accessToken,
         },
-        isInsecure(),
+        !verifyCertificates(),
       )
       .then(() => {
         this.lastRefreshFailure.delete(cred.guid);
