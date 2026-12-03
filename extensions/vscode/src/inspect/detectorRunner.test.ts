@@ -53,7 +53,13 @@ describe("runDetectors", () => {
       (_dir: string, opts?: { withFileTypes?: boolean }) =>
         Promise.resolve(
           opts?.withFileTypes
-            ? [{ name: "app.R", isDirectory: () => false }]
+            ? [
+                {
+                  name: "app.R",
+                  isDirectory: () => false,
+                  isSymbolicLink: () => false,
+                },
+              ]
             : [],
         ),
     );
