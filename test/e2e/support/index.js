@@ -10,15 +10,6 @@ registerCypressGrep();
 
 // Combined uncaught:exception handler for all known issues
 Cypress.on("uncaught:exception", (err) => {
-  // Ignore the Quarto extension error
-  if (
-    err.message &&
-    err.message.includes(
-      "Cannot read properties of undefined (reading 'experiment')",
-    )
-  ) {
-    return false;
-  }
   // Ignore common VSCode/code-server errors
   if (
     err.name === "Canceled" ||
