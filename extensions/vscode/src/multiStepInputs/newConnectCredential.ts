@@ -59,10 +59,27 @@ enum AuthMethod {
   OAUTH = "oauth",
 }
 
+// Shown with the API key prompt when an "oauthOrApiKey" caller can't use
+// browser sign-in.
+const OAUTH_UNAVAILABLE_REASON =
+  "This server does not support browser sign-in (OAuth), so other extensions need an API key to use it. You only need to enter it once.";
+
 enum AuthMethodName {
   API_KEY = "API Key",
   BROWSER = "Sign in with a browser",
 }
+
+/**
+ * How a caller can steer the auth method, skipping the picker:
+ * - "browser": sign in with a browser (OAuth, or token + private key when the
+ *   server doesn't support OAuth).
+ * - "apiKey": enter an API key.
+ * - "oauthOrApiKey": sign in with a browser using OAuth, or enter an API key
+ *   when the server doesn't support OAuth; never token + private key. For
+ *   credentials that other extensions use through the auth provider, which
+ *   can't use token + private key.
+ */
+export type AuthMethodHint = "browser" | "apiKey" | "oauthOrApiKey";
 
 export async function newConnectCredential(
   viewId: string,
@@ -72,8 +89,9 @@ export async function newConnectCredential(
   previousSteps?: InputStep[],
   // When set, skips the auth-method picker and goes straight to that method
   // (e.g. the addCredential agent tool inferred "browser sign-in" from a
-  // supplied server URL, or the caller explicitly asked for an API key).
-  authMethodHint?: "browser" | "apiKey",
+  // supplied server URL, or the caller explicitly asked for an API key). See
+  // AuthMethodHint.
+  authMethodHint?: AuthMethodHint,
   // Only true for the addCredential agent tool, which already confirmed the
   // URL with the user before calling in. Human entry points (the "+" button,
   // "Add credential for this deployment") pass startingServerUrl only as a
@@ -88,6 +106,12 @@ export async function newConnectCredential(
   let authMethod: AuthMethod = AuthMethod.TOKEN;
   // OAuth metadata discovered for the entered server (null when unsupported).
   let oauthMetadata: OAuthMetadata | null = null;
+  // Browser sign-in falls back to token + private key when the server can't
+  // do OAuth, unless the caller needs a credential other extensions can use.
+  const allowTokenAuth = authMethodHint !== "oauthOrApiKey";
+  // Shown with the API key prompt when browser sign-in was asked for but
+  // can't be used.
+  let apiKeyReason: string | undefined;
 
   enum step {
     INPUT_SERVER_URL = "inputServerUrl",
@@ -324,7 +348,10 @@ export async function newConnectCredential(
 
     // Skip the picker when the caller already knows what to do.
     if (authMethodHint) {
-      return dispatchAuthMethod(authMethodHint, state);
+      return dispatchAuthMethod(
+        authMethodHint === "apiKey" ? "apiKey" : "browser",
+        state,
+      );
     }
 
     return {
@@ -437,17 +464,11 @@ export async function newConnectCredential(
     };
 
     if (choice === "apiKey") {
-      authMethod = AuthMethod.API_KEY;
-      clearToken();
-      clearOAuth();
-      return {
-        name: step.INPUT_API_KEY,
-        step: (input: MultiStepInput) =>
-          steps[step.INPUT_API_KEY](input, state),
-      };
+      return toApiKeyStep(state);
     }
 
-    // Browser sign-in: OAuth when supported, else the token flow.
+    // Browser sign-in: OAuth when supported, else the token flow (or an API
+    // key when token auth isn't allowed).
     state.data.apiKey = undefined;
     if (oauthMetadata) {
       authMethod = AuthMethod.OAUTH;
@@ -458,12 +479,34 @@ export async function newConnectCredential(
         skipStepHistory: true,
       };
     }
+    if (!allowTokenAuth) {
+      return toApiKeyStep(state, OAUTH_UNAVAILABLE_REASON);
+    }
     authMethod = AuthMethod.TOKEN;
     clearOAuth();
     return {
       name: step.INPUT_TOKEN,
       step: (input: MultiStepInput) => steps[step.INPUT_TOKEN](input, state),
       skipStepHistory: true,
+    };
+  }
+
+  // Switches to API key entry, clearing other auth material. `reason`, if
+  // given, says why browser sign-in can't be used.
+  function toApiKeyStep(state: MultiStepState, reason?: string): InputStep {
+    authMethod = AuthMethod.API_KEY;
+    if (reason) {
+      apiKeyReason = reason;
+    }
+    state.data.token = undefined;
+    state.data.privateKey = undefined;
+    state.data.oauthClientId = undefined;
+    state.data.accessToken = undefined;
+    state.data.refreshToken = undefined;
+    state.data.tokenExpiresAt = undefined;
+    return {
+      name: step.INPUT_API_KEY,
+      step: (input: MultiStepInput) => steps[step.INPUT_API_KEY](input, state),
     };
   }
 
@@ -630,6 +673,10 @@ export async function newConnectCredential(
       // Leave the credential name for inputCredentialName to default to the
       // server hostname, matching the token-based flow (the user can edit it).
     } catch (e) {
+      if (e instanceof OAuthTransportUnavailableError && !allowTokenAuth) {
+        logger.debug(`${e.message} Asking for an API key.`);
+        return toApiKeyStep(state, OAUTH_UNAVAILABLE_REASON);
+      }
       if (e instanceof OAuthTransportUnavailableError) {
         logger.debug(`${e.message} Using legacy browser token authentication.`);
         authMethod = AuthMethod.TOKEN;
@@ -687,7 +734,7 @@ export async function newConnectCredential(
       totalSteps: 0,
       password: true,
       value: currentAPIKey,
-      prompt: `The API key to be used to authenticate with Posit Connect.
+      prompt: `${apiKeyReason ? `${apiKeyReason} ` : ""}The API key to be used to authenticate with Posit Connect.
         See the [User Guide](https://docs.posit.co/connect/user/api-keys/index.html#api-keys-creating)
         for further information.`,
       validate: (input: string) => {

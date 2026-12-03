@@ -18,6 +18,7 @@ import { Readable } from "node:stream";
 import { createGunzip } from "node:zlib";
 import tar from "tar-stream";
 import { logger } from "./logging";
+import { verifyCertificates } from "./settings";
 import { Commands } from "src/constants";
 import { PublisherState } from "./state";
 import { ConnectAPI, ContentID, BundleID } from "@posit-dev/connect-api";
@@ -222,10 +223,7 @@ export class ConnectContentFileSystemProvider implements FileSystemProvider {
       normalizedServerUrl = await this.ensureCredentialsForServer(serverUrl);
       const credential =
         await this.findCredentialForServer(normalizedServerUrl);
-      const verifyCerts =
-        workspace
-          .getConfiguration("positPublisher")
-          .get<boolean>("verifyCertificates") ?? true;
+      const verifyCerts = verifyCertificates();
       const connectApi = new ConnectAPI(
         await connectAPIOptionsFromCredential(
           state.credentialsService,

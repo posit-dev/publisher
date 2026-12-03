@@ -51,10 +51,7 @@ import {
   SessionExpiredError,
 } from "@posit-dev/connect-api";
 import type { Integration } from "@posit-dev/connect-api";
-import {
-  ConnectOAuthActivator,
-  OAuthTransportUnavailableError,
-} from "src/auth/oauth";
+import { signInAgain, SignInAgainUnavailableError } from "src/auth/signInAgain";
 import {
   ConnectCloudAPI,
   ContentID,
@@ -150,6 +147,7 @@ import {
   newCredential,
   UnavailablePlatformError,
 } from "src/multiStepInputs/newCredential";
+import type { AuthMethodHint } from "src/multiStepInputs/newConnectCredential";
 import { PublisherState } from "src/state";
 import { throttleWithLastPending } from "src/utils/throttle";
 import { showAssociateGUID } from "src/actions/showAssociateGUID";
@@ -181,7 +179,7 @@ enum HomeViewInitialized {
 }
 
 export type AddCredentialOutcome =
-  | { status: "added"; credentialName: string }
+  | { status: "added"; credentialName: string; credentialGuid: string }
   | { status: "canceled" }
   | { status: "unavailable"; reason: string };
 
@@ -776,40 +774,22 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
       return;
     }
 
-    const activator = await ConnectOAuthActivator.forServer(
-      credential.url,
-      Views.HomeView,
-      !extensionSettings.verifyCertificates(),
-    );
-    if (!activator) {
-      window.showErrorMessage(
-        `${credential.url} no longer supports OAuth sign-in.`,
-      );
-      return;
-    }
-
     try {
-      const result = await activator.authenticate();
-      await this.state.credentialsService.update(credential.guid, {
-        oauthClientId: result.oauthClientId,
-        accessToken: result.accessToken,
-        refreshToken: result.refreshToken,
-        tokenExpiresAt: result.tokenExpiresAt,
-      });
-      await this.refreshCredentials();
-    } catch (reauthErr) {
-      if (reauthErr instanceof OAuthTransportUnavailableError) {
-        const missingCapability =
-          reauthErr.reason === "missingRegistrationEndpoint"
-            ? "dynamic client registration"
-            : "device authorization";
-        window.showErrorMessage(
-          `OAuth reauthentication is unavailable for ${credential.url} because the server does not advertise ${missingCapability}. The existing credential was not changed; create a new credential to use legacy browser sign-in or an API key.`,
-        );
+      const updated = await signInAgain(
+        this.state.credentialsService,
+        credential,
+        Views.HomeView,
+        !extensionSettings.verifyCertificates(),
+      );
+      if (!updated) {
         return;
       }
+      await this.refreshCredentials();
+    } catch (reauthErr) {
       window.showErrorMessage(
-        `Sign-in failed: ${getMessageFromError(reauthErr)}`,
+        reauthErr instanceof SignInAgainUnavailableError
+          ? reauthErr.message
+          : `Sign-in failed: ${getMessageFromError(reauthErr)}`,
       );
       return;
     }
@@ -2057,7 +2037,7 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
   public addCredential = async (
     startingServerUrl?: string,
     startingServerType?: ServerType,
-    authMethodHint?: "browser" | "apiKey",
+    authMethodHint?: AuthMethodHint,
     // Only true for the addCredential agent tool, which already confirmed
     // the URL with the user before calling in. Human entry points (the "+"
     // button, "Add credential for this deployment") must still see the
@@ -2079,7 +2059,11 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
         return { status: "canceled" };
       }
       await this.refreshCredentials();
-      return { status: "added", credentialName: credential.name };
+      return {
+        status: "added",
+        credentialName: credential.name,
+        credentialGuid: credential.guid,
+      };
     } catch (error) {
       if (error instanceof UnavailablePlatformError) {
         return { status: "unavailable", reason: error.message };
@@ -2691,7 +2675,7 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
   ) => {
     try {
       await showProgress("Refreshing Data", Views.HomeView, async () => {
-        const apis: Promise<void>[] = [this.state.refreshCredentials()];
+        const apis: Promise<unknown>[] = [this.state.refreshCredentials()];
         if (forceAll) {
           // we have been told to refresh everything
           apis.push(this.state.refreshContentRecords());

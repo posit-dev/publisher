@@ -24,11 +24,13 @@ import {
   ServerType,
   UpdateConfigWithDefaults,
 } from "src/api";
-import { normalizeURL } from "src/utils/url";
+import { sameServerURL } from "src/utils/url";
+import { logger } from "src/logging";
 import { getInterpreterDefaults } from "src/interpreters";
 import { showProgress } from "src/utils/progress";
 import { getSummaryStringFromError } from "src/utils/errors";
 import { CredentialsService } from "src/credentials/service";
+import { isCredentialKey } from "src/credentials/storage";
 import {
   loadConfiguration,
   loadAllConfigurationsRecursive,
@@ -88,11 +90,7 @@ function findCredentialForContentRecord(
       (c) => c.accountName === contentRecord.connectCloud?.accountName,
     );
   }
-  return creds.find(
-    (cfg) =>
-      normalizeURL(cfg.url).toLowerCase() ===
-      normalizeURL(contentRecord.serverUrl).toLowerCase(),
-  );
+  return creds.find((cfg) => sameServerURL(cfg.url, contentRecord.serverUrl));
 }
 
 /**
@@ -109,6 +107,8 @@ export interface CredentialRefreshEvent {
   readonly oldCredentials: Credential[];
 }
 
+const SECRETS_REFRESH_DEBOUNCE_MS = 250;
+
 export class PublisherState implements Disposable {
   private readonly context: extensionContext;
   private credentialRefresh = new EventEmitter<CredentialRefreshEvent>();
@@ -120,15 +120,41 @@ export class PublisherState implements Disposable {
   credentials: Credential[] = [];
   readonly credentialsService: CredentialsService;
 
+  private secretsListener: Disposable;
+  private secretsRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+
+  // refreshCredentials() calls can overlap. Each is numbered when it starts,
+  // and its result is applied only if no later-started call's result has been
+  // applied already, so a slow, older read can't put stale tokens back.
+  private credentialsLoadsStarted = 0;
+  private credentialsLoadApplied = 0;
+
   constructor(context: extensionContext) {
     this.context = context;
     this.credentialsService = new CredentialsService(context.secrets);
+
+    // SecretStorage is shared by every window, so reload credentials when one
+    // changes: a credential may have been added or deleted, or its OAuth
+    // tokens rotated (refresh tokens are single-use), in another window.
+    // Debounced, since bulk operations (e.g. reset) touch many keys.
+    this.secretsListener = context.secrets.onDidChange((e) => {
+      if (!isCredentialKey(e.key)) {
+        return;
+      }
+      clearTimeout(this.secretsRefreshTimer);
+      this.secretsRefreshTimer = setTimeout(() => {
+        this.secretsRefreshTimer = undefined;
+        void this.refreshCredentials({ silent: true });
+      }, SECRETS_REFRESH_DEBOUNCE_MS);
+    });
   }
 
   dispose() {
+    this.secretsListener.dispose();
+    clearTimeout(this.secretsRefreshTimer);
     this.contentRecords.splice(0, this.contentRecords.length);
-    this.credentials.splice(0, this.contentRecords.length);
-    this.configurations.splice(0, this.contentRecords.length);
+    this.credentials.splice(0, this.credentials.length);
+    this.configurations.splice(0, this.configurations.length);
   }
 
   getSelection(): DeploymentSelector | undefined {
@@ -394,16 +420,42 @@ export class PublisherState implements Disposable {
     return this.credentialRefresh.event;
   }
 
-  async refreshCredentials() {
-    const oldCredentials = this.credentials;
+  // Pass `silent` when refreshing on behalf of something other than the Home
+  // view (e.g. the authentication provider, or a change in another window):
+  // no progress indicator is shown in a view that may not even be visible,
+  // and errors are logged rather than shown.
+  //
+  // Returns false if the credentials could not be loaded.
+  async refreshCredentials({
+    silent = false,
+  }: { silent?: boolean } = {}): Promise<boolean> {
+    const loadNumber = ++this.credentialsLoadsStarted;
+    const load = async () => {
+      const credentials = await this.credentialsService.list();
+      if (loadNumber < this.credentialsLoadApplied) {
+        // A call that started later has already applied a newer list.
+        return;
+      }
+      this.credentialsLoadApplied = loadNumber;
+      const oldCredentials = this.credentials;
+      this.credentials = credentials;
+      this.credentialRefresh.fire({ oldCredentials });
+    };
     try {
-      await showProgress("Refreshing Credentials", Views.HomeView, async () => {
-        this.credentials = await this.credentialsService.list();
-      });
-      this.credentialRefresh.fire({ oldCredentials: oldCredentials });
+      if (silent) {
+        await load();
+      } else {
+        await showProgress("Refreshing Credentials", Views.HomeView, load);
+      }
+      return true;
     } catch (error: unknown) {
       const summary = getSummaryStringFromError("refreshCredentials", error);
-      window.showErrorMessage(summary);
+      if (silent) {
+        logger.error(summary);
+      } else {
+        window.showErrorMessage(summary);
+      }
+      return false;
     }
   }
 
@@ -413,6 +465,8 @@ export class PublisherState implements Disposable {
     const oldCredentials = this.credentials;
     try {
       await this.credentialsService.reset();
+      // Supersede any reload that's still in flight.
+      this.credentialsLoadApplied = ++this.credentialsLoadsStarted;
       this.credentials = [];
       window.showWarningMessage("Credentials have been reset.");
       this.credentialRefresh.fire({ oldCredentials: oldCredentials });
