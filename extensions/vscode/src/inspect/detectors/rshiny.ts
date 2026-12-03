@@ -1,6 +1,7 @@
 // Copyright (C) 2026 by Posit Software, PBC.
 
 import * as fs from "fs/promises";
+import * as path from "path";
 import { ContentType } from "src/api/types/configurations";
 import { logger } from "src/logging";
 import { ContentTypeDetector, PartialConfig } from "../types";
@@ -55,26 +56,37 @@ export class RShinyDetector implements ContentTypeDetector {
       return [];
     }
 
-    // Map lowercased names to the on-disk entry, so that the files list and
-    // entrypoint use the spelling found on disk.
-    const entries = new Map<string, DirEntry>();
+    // Map lowercased names to the on-disk entries, so that the files list and
+    // entrypoint use the spelling found on disk. A case-sensitive filesystem
+    // can hold several spellings of one name (e.g. an R/ directory and a file
+    // named r), so keep them all and pick the one of the expected kind.
+    const entries = new Map<string, DirEntry[]>();
     try {
       const dirents = await fs.readdir(baseDir, { withFileTypes: true });
+      dirents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
       for (const d of dirents) {
-        entries.set(d.name.toLowerCase(), {
-          name: d.name,
-          isDir: d.isDirectory(),
-        });
+        let isDir = d.isDirectory();
+        if (d.isSymbolicLink()) {
+          // Follow symlinks so that a linked www/ or R/ counts as a directory.
+          try {
+            isDir = (await fs.stat(path.join(baseDir, d.name))).isDirectory();
+          } catch {
+            continue; // dangling link
+          }
+        }
+        const key = d.name.toLowerCase();
+        const list = entries.get(key) ?? [];
+        list.push({ name: d.name, isDir });
+        entries.set(key, list);
       }
     } catch (err) {
       logger.debug(`[rshiny] unable to read directory ${baseDir}: ${err}`);
       return [];
     }
 
-    const findFile = (name: string) => {
-      const entry = entries.get(name);
-      return entry && !entry.isDir ? entry.name : undefined;
-    };
+    const find = (name: string, isDir: boolean) =>
+      entries.get(name)?.find((e) => e.isDir === isDir)?.name;
+    const findFile = (name: string) => find(name, false);
 
     let wanted = entrypoint?.toLowerCase();
     if (
@@ -96,9 +108,9 @@ export class RShinyDetector implements ContentTypeDetector {
       }
       const files = [`/${relEntrypoint}`];
       for (const companion of layout.companions) {
-        const entry = entries.get(companion.name);
-        if (entry && entry.isDir === companion.isDir) {
-          files.push(`/${entry.name}`);
+        const name = find(companion.name, companion.isDir);
+        if (name) {
+          files.push(`/${name}`);
         }
       }
       configs.push({

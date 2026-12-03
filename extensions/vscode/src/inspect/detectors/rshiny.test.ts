@@ -106,6 +106,33 @@ describe("RShinyDetector", () => {
     ]);
   });
 
+  test("includes www/ and R/ when they are symlinks to directories", async () => {
+    touch("server.R");
+    const target = fs.mkdtempSync(path.join(os.tmpdir(), "rshiny target "));
+    try {
+      // "junction" lets this run on Windows without admin rights; it is
+      // ignored elsewhere.
+      fs.symlinkSync(target, path.join(tmpDir, "www"), "junction");
+      fs.symlinkSync(target, path.join(tmpDir, "R"), "junction");
+
+      const configs = await detector.inferType(tmpDir);
+      expect(configs[0]?.files).toEqual(["/server.R", "/www", "/R"]);
+    } finally {
+      fs.rmSync(target, { recursive: true, force: true });
+    }
+  });
+
+  test("prefers the entry of the expected kind when names differ only by case", async (ctx) => {
+    touch("server.R", "r");
+    if (fs.existsSync(path.join(tmpDir, "R"))) {
+      ctx.skip(); // case-insensitive filesystem
+    }
+    mkdir("R");
+
+    const configs = await detector.inferType(tmpDir);
+    expect(configs[0]?.files).toEqual(["/server.R", "/R"]);
+  });
+
   test("detects both app.R and server.R", async () => {
     touch("app.R", "server.R");
 
