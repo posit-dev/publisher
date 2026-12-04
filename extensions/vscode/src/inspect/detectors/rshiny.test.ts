@@ -193,22 +193,41 @@ describe("RShinyDetector", () => {
 });
 
 describe("entrypointDeploysFile", () => {
-  test("matches the same file", () => {
-    expect(entrypointDeploysFile("app.R", "app.R")).toBe(true);
-    expect(entrypointDeploysFile("server.R", "server.R")).toBe(true);
-    expect(entrypointDeploysFile("app.py", "app.py")).toBe(true);
+  const shiny = (entrypoint?: string) => ({
+    type: ContentType.R_SHINY,
+    entrypoint,
   });
 
-  test("matches ui.R and global.R to a server.R entrypoint", () => {
-    expect(entrypointDeploysFile("server.R", "ui.R")).toBe(true);
-    expect(entrypointDeploysFile("server.R", "global.R")).toBe(true);
-    expect(entrypointDeploysFile("Server.r", "UI.R")).toBe(true);
+  test("matches the same file", () => {
+    expect(entrypointDeploysFile(shiny("app.R"), "app.R")).toBe(true);
+    expect(entrypointDeploysFile(shiny("server.R"), "server.R")).toBe(true);
+    expect(
+      entrypointDeploysFile(
+        { type: ContentType.PYTHON_SHINY, entrypoint: "app.py" },
+        "app.py",
+      ),
+    ).toBe(true);
+  });
+
+  test("matches ui.R and global.R to a Shiny server.R entrypoint", () => {
+    expect(entrypointDeploysFile(shiny("server.R"), "ui.R")).toBe(true);
+    expect(entrypointDeploysFile(shiny("server.R"), "global.R")).toBe(true);
+    expect(entrypointDeploysFile(shiny("Server.r"), "UI.R")).toBe(true);
+  });
+
+  test("does not match ui.R to a non-Shiny server.R entrypoint", () => {
+    for (const type of [ContentType.R_PLUMBER, ContentType.UNKNOWN]) {
+      expect(
+        entrypointDeploysFile({ type, entrypoint: "server.R" }, "ui.R"),
+      ).toBe(false);
+    }
   });
 
   test("does not match other files", () => {
-    expect(entrypointDeploysFile("app.R", "ui.R")).toBe(false);
-    expect(entrypointDeploysFile("server.R", "helpers.R")).toBe(false);
-    expect(entrypointDeploysFile("ui.R", "server.R")).toBe(false);
-    expect(entrypointDeploysFile("app.R", "server.R")).toBe(false);
+    expect(entrypointDeploysFile(shiny(undefined), "ui.R")).toBe(false);
+    expect(entrypointDeploysFile(shiny("app.R"), "ui.R")).toBe(false);
+    expect(entrypointDeploysFile(shiny("server.R"), "helpers.R")).toBe(false);
+    expect(entrypointDeploysFile(shiny("ui.R"), "server.R")).toBe(false);
+    expect(entrypointDeploysFile(shiny("app.R"), "server.R")).toBe(false);
   });
 });

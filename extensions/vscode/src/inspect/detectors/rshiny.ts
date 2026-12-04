@@ -45,22 +45,25 @@ const layouts = [appLayout, multiFileLayout];
 // present, the app is detected with server.R as its entrypoint instead.
 const multiFileNonEntrypoints = ["ui.r", "global.r"];
 
-// Reports whether a configuration with entrypoint `configEntrypoint` deploys
-// the file `selectedFile` (both base names in the same directory). This is an
-// exact match, except that ui.R and global.R match a server.R entrypoint,
-// since the detector deploys them as part of the server.R app.
+// Reports whether a configuration deploys the file `selectedFile` (a base name
+// in the configuration's project directory). This is an exact entrypoint
+// match, except that for R Shiny configurations ui.R and global.R match a
+// server.R entrypoint, since the detector deploys them as part of the
+// server.R app.
 export function entrypointDeploysFile(
-  configEntrypoint: string | undefined,
+  config: { type: ContentType; entrypoint?: string },
   selectedFile: string,
 ): boolean {
-  if (configEntrypoint === undefined) {
+  const { type, entrypoint } = config;
+  if (entrypoint === undefined) {
     return false;
   }
-  if (configEntrypoint === selectedFile) {
+  if (entrypoint === selectedFile) {
     return true;
   }
   return (
-    configEntrypoint.toLowerCase() === multiFileLayout.entrypoint &&
+    type === ContentType.R_SHINY &&
+    entrypoint.toLowerCase() === multiFileLayout.entrypoint &&
     multiFileNonEntrypoints.includes(selectedFile.toLowerCase())
   );
 }

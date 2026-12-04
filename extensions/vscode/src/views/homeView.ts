@@ -2896,10 +2896,7 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
             (configFile
               ? cfg.configurationName === configFile.configName
               : entrypointFile !== undefined &&
-                entrypointDeploysFile(
-                  cfg.configuration.entrypoint,
-                  entrypointFile,
-                ))
+                entrypointDeploysFile(cfg.configuration, entrypointFile))
           ) {
             configMap.set(cfg.configurationName, cfg);
           }
