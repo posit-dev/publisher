@@ -11,11 +11,6 @@ registerCypressGrep();
 // Combined uncaught:exception handler for all known issues
 Cypress.on("uncaught:exception", (err) => {
   const msg = err?.message ?? "";
-  // TEMPORARY (#2837): fail loudly, even in CI, if the Quarto extension's
-  // 'experiment' error still occurs. Revert this block before merging.
-  if (msg.includes("reading 'experiment'")) {
-    return true;
-  }
   // Ignore common VSCode/code-server errors
   if (
     err?.name === "Canceled" ||
