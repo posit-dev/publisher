@@ -4,7 +4,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { RShinyDetector } from "./rshiny";
+import { entrypointDeploysFile, RShinyDetector } from "./rshiny";
 import { ContentType } from "src/api/types/configurations";
 
 vi.mock("src/logging");
@@ -189,5 +189,26 @@ describe("RShinyDetector", () => {
 
     const configs = await detector.inferType(tmpDir, "helpers.R");
     expect(configs).toHaveLength(0);
+  });
+});
+
+describe("entrypointDeploysFile", () => {
+  test("matches the same file", () => {
+    expect(entrypointDeploysFile("app.R", "app.R")).toBe(true);
+    expect(entrypointDeploysFile("server.R", "server.R")).toBe(true);
+    expect(entrypointDeploysFile("app.py", "app.py")).toBe(true);
+  });
+
+  test("matches ui.R and global.R to a server.R entrypoint", () => {
+    expect(entrypointDeploysFile("server.R", "ui.R")).toBe(true);
+    expect(entrypointDeploysFile("server.R", "global.R")).toBe(true);
+    expect(entrypointDeploysFile("Server.r", "UI.R")).toBe(true);
+  });
+
+  test("does not match other files", () => {
+    expect(entrypointDeploysFile("app.R", "ui.R")).toBe(false);
+    expect(entrypointDeploysFile("server.R", "helpers.R")).toBe(false);
+    expect(entrypointDeploysFile("ui.R", "server.R")).toBe(false);
+    expect(entrypointDeploysFile("app.R", "server.R")).toBe(false);
   });
 });

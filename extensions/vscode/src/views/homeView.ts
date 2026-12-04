@@ -59,6 +59,7 @@ import {
 } from "@posit-dev/connect-cloud-api";
 import { connectAPIOptionsFromCredential } from "src/credentials/service";
 import { storeCredential } from "src/credentials/storage";
+import { entrypointDeploysFile } from "src/inspect/detectors/rshiny";
 import {
   includeFile as includeFileInConfig,
   updateFileList as updateFileListInConfig,
@@ -2894,7 +2895,11 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
             !isConfigurationError(cfg) &&
             (configFile
               ? cfg.configurationName === configFile.configName
-              : cfg.configuration.entrypoint === entrypointFile)
+              : entrypointFile !== undefined &&
+                entrypointDeploysFile(
+                  cfg.configuration.entrypoint,
+                  entrypointFile,
+                ))
           ) {
             configMap.set(cfg.configurationName, cfg);
           }
