@@ -10,28 +10,20 @@ registerCypressGrep();
 
 // Combined uncaught:exception handler for all known issues
 Cypress.on("uncaught:exception", (err) => {
-  // Ignore the Quarto extension error
-  if (
-    err.message &&
-    err.message.includes(
-      "Cannot read properties of undefined (reading 'experiment')",
-    )
-  ) {
-    return false;
-  }
+  const msg = err?.message ?? "";
   // Ignore common VSCode/code-server errors
   if (
-    err.name === "Canceled" ||
-    err.message === "Canceled" ||
-    err.message.includes("Network Error") ||
-    err.message.includes("ResizeObserver loop") ||
-    err.message.includes("Cannot read properties of null")
+    err?.name === "Canceled" ||
+    msg === "Canceled" ||
+    msg.includes("Network Error") ||
+    msg.includes("ResizeObserver loop") ||
+    msg.includes("Cannot read properties of null")
   ) {
     return false;
   }
   // Log but don't fail on other errors in CI
   if (Cypress.expose("CI") === "true") {
-    console.error("Uncaught exception:", err.message);
+    console.error("Uncaught exception:", msg);
     return false;
   }
   // In dev, allow errors to fail tests unless explicitly bypassed
