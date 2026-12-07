@@ -8,9 +8,9 @@
     "test": "TZ=UTC vitest"
   },
   "dependencies": {
-    "axios": "^1.21.1",
+    "axios": "^1.22.0",
     "pinia": "^4.1.0",
-    "vue": "^3.5.46",
+    "vue": "^3.5.47",
     "vue-virtual-scroller": "2.0.0-beta.8"
   },
   "overrides": {
@@ -21,15 +21,15 @@
     "@vue/devtools-api": "^8.2.1",
     "@types/node": "^22.0.0",
     "@types/vscode-webview": "^1.57.5",
-    "@vitejs/plugin-vue": "^6.0.11",
-    "@vitest/coverage-v8": "^5.1.1",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "@vitest/coverage-v8": "^5.1.2",
     "@vscode/webview-ui-toolkit": "^1.4.0",
     "@vue/test-utils": "^2.6.0",
     "@vue/tsconfig": "^0.9.1",
     "jsdom": "^31.0.1",
     "sass-embedded": "^1.108.2",
     "typescript": "^7.0.2",
-    "vite": "^8.3.8",
+    "vite": "^8.4.1",
     "vitest": "^5.0.1",
     "vue-tsc": "^3.3.14"
   }
