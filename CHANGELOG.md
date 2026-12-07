@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.14.0]
+
 ### Added
 
 - You can now set a vanity URL for content that you deploy to Connect. Add `vanity_url = "/my-app/"` to the `[connect]` section of your configuration file, and Publisher sets this path after each successful deployment. If Connect rejects the path, the deployment still succeeds and Publisher shows a warning with Connect's reason, for example that the path is reserved or is already in use. (#4474)
