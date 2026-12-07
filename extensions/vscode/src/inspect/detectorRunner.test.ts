@@ -49,7 +49,20 @@ describe("runDetectors", () => {
   });
 
   test("detects R Shiny app", async () => {
-    mockReaddir.mockResolvedValue([]);
+    mockReaddir.mockImplementation(
+      (_dir: string, opts?: { withFileTypes?: boolean }) =>
+        Promise.resolve(
+          opts?.withFileTypes
+            ? [
+                {
+                  name: "app.R",
+                  isDirectory: () => false,
+                  isSymbolicLink: () => false,
+                },
+              ]
+            : [],
+        ),
+    );
     mockStat.mockResolvedValue({ isFile: () => true });
     mockReadFile.mockResolvedValue("");
     mockAccess.mockImplementation((path: string) => {
