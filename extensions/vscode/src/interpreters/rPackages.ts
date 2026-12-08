@@ -227,23 +227,7 @@ export async function scanRPackages(
   invisible()
 })()`;
 
-  // Write script to a temp file
-  const tmpFile = path.join(
-    os.tmpdir(),
-    `publisher-renv-${Date.now()}-${Math.random().toString(36).slice(2)}.R`,
-  );
-  await writeFile(tmpFile, script, "utf-8");
-
-  try {
-    await runRScript(rPath, tmpFile, projectDir);
-  } finally {
-    // Clean up temp file
-    try {
-      await unlink(tmpFile);
-    } catch {
-      // Ignore cleanup errors
-    }
-  }
+  await runRScriptText(rPath, script, projectDir, "R scan");
 
   // Verify the lockfile was created in the target directory
   const lockfilePath = path.join(targetDir, lockfileName);
@@ -253,29 +237,108 @@ export async function scanRPackages(
   }
 }
 
+// --- renv availability ---
+
+/**
+ * Report whether the renv package can be loaded by the R at `rPath`.
+ *
+ * R is run the same way `scanRPackages` runs it (no init file, renv
+ * autoloader disabled, same working directory), so the answer matches the
+ * library that the scan will see.
+ *
+ * Throws if R itself cannot be run.
+ */
+export async function isRenvInstalled(
+  rPath: string,
+  cwd: string,
+): Promise<boolean> {
+  const script = `cat(if (requireNamespace("renv", quietly = TRUE)) "RENV_INSTALLED" else "RENV_MISSING")`;
+  const stdout = await runRScriptText(rPath, script, cwd, "renv check", 30_000);
+  if (stdout.includes("RENV_INSTALLED")) {
+    return true;
+  }
+  if (stdout.includes("RENV_MISSING")) {
+    return false;
+  }
+  throw new Error(`renv check failed: unexpected output from R: ${stdout}`);
+}
+
+/**
+ * Install renv into the default library of the R at `rPath`, using
+ * `repoURL` as the CRAN repository when it is non-empty.
+ *
+ * Throws if the installation fails or renv still can't be loaded afterwards.
+ */
+export async function installRenv(
+  rPath: string,
+  cwd: string,
+  repoURL: string,
+): Promise<void> {
+  validateRStringLiteral(repoURL, "Repository URL");
+  const script = `(function(){
+  repoUrl <- "${repoURL}"
+  if (nzchar(repoUrl)) options(repos = c(CRAN = repoUrl))
+  install.packages("renv")
+  if (!requireNamespace("renv", quietly = TRUE)) {
+    stop("renv could not be loaded after installation")
+  }
+  invisible()
+})()`;
+  await runRScriptText(rPath, script, cwd, "renv installation");
+}
+
+/**
+ * Write an R script to a temp file, run it with `rPath`, and return stdout.
+ */
+async function runRScriptText(
+  rPath: string,
+  script: string,
+  cwd: string,
+  label: string,
+  timeout: number = R_SCAN_TIMEOUT,
+): Promise<string> {
+  const tmpFile = path.join(
+    os.tmpdir(),
+    `publisher-renv-${Date.now()}-${Math.random().toString(36).slice(2)}.R`,
+  );
+  await writeFile(tmpFile, script, "utf-8");
+
+  try {
+    return await runRScript(rPath, tmpFile, cwd, label, timeout);
+  } finally {
+    try {
+      await unlink(tmpFile);
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+}
+
 function runRScript(
   rPath: string,
   scriptFile: string,
   cwd: string,
-): Promise<void> {
+  label: string,
+  timeout: number,
+): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       rPath,
       ["--no-init-file", "-s", "-f", scriptFile],
       {
         cwd,
-        timeout: R_SCAN_TIMEOUT,
+        timeout,
         env: { ...process.env, RENV_CONFIG_AUTOLOADER_ENABLED: "FALSE" },
       },
-      (error, _stdout, stderr) => {
+      (error, stdout, stderr) => {
         if (error) {
           const msg = stderr
-            ? `R scan failed: ${stderr}`
-            : `R scan failed: ${error.message}`;
+            ? `${label} failed: ${stderr}`
+            : `${label} failed: ${error.message}`;
           reject(new Error(msg));
           return;
         }
-        resolve();
+        resolve(stdout ?? "");
       },
     );
   });

@@ -73,6 +73,7 @@ const mocks = vi.hoisted(() => ({
     incomplete: [],
   }),
   scanRPackages: vi.fn().mockResolvedValue(undefined),
+  ensureRenvInstalled: vi.fn().mockResolvedValue(undefined),
   fileExists: vi.fn().mockResolvedValue(false),
   needsPythonPackageScan: vi.fn(),
 }));
@@ -93,6 +94,10 @@ vi.mock("src/interpreters/pythonPackages", () => ({
 
 vi.mock("src/interpreters/rPackages", () => ({
   scanRPackages: mocks.scanRPackages,
+}));
+
+vi.mock("src/utils/renv", () => ({
+  ensureRenvInstalled: mocks.ensureRenvInstalled,
 }));
 
 vi.mock("src/utils/files", async (importOriginal) => ({
@@ -212,6 +217,7 @@ describe("HomeViewProvider scan handlers", () => {
 
     await provider["onScanForRPackageRequirements"]();
 
+    expect(mocks.ensureRenvInstalled).toHaveBeenCalledOnce();
     expect(mocks.scanRPackages).toHaveBeenCalledOnce();
     expect(mocks.includeFile).toHaveBeenCalledWith(
       "my-config",

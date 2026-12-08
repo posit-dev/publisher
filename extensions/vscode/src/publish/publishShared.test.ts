@@ -239,6 +239,41 @@ describe("buildManifest — auto-generate ephemeral branch (no renv.lock on disk
     });
   });
 
+  test("calls ensureRenv with rPath before scanning", async () => {
+    const config = makeRConfig();
+    const ensureRenv = vi.fn().mockResolvedValue(undefined);
+    await buildManifest(
+      projectDir,
+      config,
+      "/usr/bin/R",
+      undefined,
+      noopProgress,
+      ensureRenv,
+    );
+
+    expect(ensureRenv).toHaveBeenCalledWith("/usr/bin/R");
+    expect(ensureRenv.mock.invocationCallOrder[0]).toBeLessThan(
+      mockScanRPackages.mock.invocationCallOrder[0]!,
+    );
+  });
+
+  test("does not scan when ensureRenv throws", async () => {
+    const config = makeRConfig();
+    const ensureRenv = vi.fn().mockRejectedValue(new Error("renv missing"));
+    await expect(
+      buildManifest(
+        projectDir,
+        config,
+        "/usr/bin/R",
+        undefined,
+        noopProgress,
+        ensureRenv,
+      ),
+    ).rejects.toThrow("renv missing");
+
+    expect(mockScanRPackages).not.toHaveBeenCalled();
+  });
+
   test("throws when no R interpreter is available", async () => {
     const config = makeRConfig();
     await expect(

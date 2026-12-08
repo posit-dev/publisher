@@ -89,6 +89,7 @@ import { EventStream } from "src/events";
 import { getPythonInterpreterPath, getRInterpreterPath } from "../utils/vscode";
 import { getInterpreterDefaults } from "src/interpreters";
 import { scanRPackages } from "src/interpreters/rPackages";
+import { ensureRenvInstalled } from "src/utils/renv";
 import { scanPythonDependencies } from "src/interpreters/scanPythonDependencies";
 import {
   getSummaryStringFromError,
@@ -584,6 +585,8 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
               secrets,
               rPath: r?.rPath,
               positronR: positron.r,
+              ensureRenv: (rPath) =>
+                ensureRenvInstalled(rPath, absProjectDir, positron.r),
               clientVersion,
               onProgress,
               signal,
@@ -622,6 +625,8 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
               secrets,
               rPath: r?.rPath,
               positronR: positron.r,
+              ensureRenv: (rPath) =>
+                ensureRenvInstalled(rPath, absProjectDir, positron.r),
               clientVersion,
               onProgress,
               signal,
@@ -1508,9 +1513,11 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
           // Collect IDE-controlled repo settings
           const positron = getPositronRepoSettings();
 
+          const rPath = r?.rPath || "R";
+          await ensureRenvInstalled(rPath, projectDir, positron?.r);
           await scanRPackages(
             projectDir,
-            r?.rPath || "R",
+            rPath,
             relPathPackageFile,
             positron?.r,
           );

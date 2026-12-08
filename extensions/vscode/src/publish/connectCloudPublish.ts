@@ -34,6 +34,7 @@ import {
   setRecordContentInfo,
   lockfileToDeploymentRenv,
   DEPLOYMENT_SCHEMA_URL,
+  type EnsureRenv,
   type PublishEvent,
   type PublishRecord,
   type PublishResult,
@@ -83,6 +84,8 @@ export type ConnectCloudPublishOptions = {
   secrets?: Record<string, string>;
   rPath?: string;
   positronR?: PositronRSettings;
+  /** Makes sure renv is installed before scanning R dependencies without a lockfile. */
+  ensureRenv?: EnsureRenv;
   clientVersion: string;
   onProgress: (event: CloudPublishEvent) => void;
   signal?: AbortSignal;
@@ -105,6 +108,7 @@ export async function connectCloudPublish({
   secrets,
   rPath,
   positronR,
+  ensureRenv,
   clientVersion,
   onProgress,
   signal,
@@ -194,6 +198,7 @@ export async function connectCloudPublish({
       rPath,
       positronR,
       onProgress as (event: PublishEvent) => void,
+      ensureRenv,
     );
 
     // Log local runtime versions

@@ -1,5 +1,6 @@
 // Copyright (C) 2024 by Posit Software, PBC.
 
+import { realpath } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { Uri, commands, workspace } from "vscode";
@@ -8,7 +9,10 @@ import { delay } from "./throttle";
 import { substituteVariables } from "./variables";
 import {
   tryAcquirePositronApi,
+  type BaseLanguageRuntimeSession,
   type LanguageRuntimeMetadata,
+  type LanguageRuntimePackageManager,
+  type LanguageRuntimeSession,
   type PositronApi,
 } from "@posit-dev/positron";
 import { PythonExecutable, RExecutable } from "src/types/shared";
@@ -22,6 +26,80 @@ function getPositronApi(): PositronApi | null {
     positronApi = tryAcquirePositronApi() ?? null;
   }
   return positronApi;
+}
+
+/**
+ * Positron may return paths with a leading ~ which execFile cannot resolve
+ * (it doesn't use a shell). Expand it to the real home dir.
+ * https://github.com/posit-dev/positron/issues/12942
+ */
+function expandHome(p: string): string {
+  return p.startsWith("~/") ? path.join(os.homedir(), p.slice(1)) : p;
+}
+
+async function canonicalPath(p: string): Promise<string> {
+  try {
+    return await realpath(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+/**
+ * getPackageManager is declared on LanguageRuntimeSession, not on the
+ * BaseLanguageRuntimeSession that getActiveSessions is typed to return, so
+ * check for it at runtime.
+ */
+function hasPackageManager(
+  session: BaseLanguageRuntimeSession,
+): session is BaseLanguageRuntimeSession &
+  Pick<LanguageRuntimeSession, "getPackageManager"> {
+  return (
+    "getPackageManager" in session &&
+    typeof session.getPackageManager === "function"
+  );
+}
+
+/**
+ * Find the package manager of a running Positron R session whose interpreter
+ * is the R at `rPath`. Returns undefined outside Positron, when no such
+ * session is running, or when the session doesn't offer a package manager.
+ */
+export async function getPositronRPackageManager(
+  rPath: string,
+): Promise<LanguageRuntimePackageManager | undefined> {
+  const api = getPositronApi();
+  if (!api) {
+    return undefined;
+  }
+
+  let sessions;
+  try {
+    sessions = await api.runtime.getActiveSessions();
+  } catch (error: unknown) {
+    console.error("Positron getActiveSessions returned an error: %s", error);
+    return undefined;
+  }
+
+  const target = await canonicalPath(rPath);
+  for (const session of sessions) {
+    if (session.runtimeMetadata.languageId !== "r") {
+      continue;
+    }
+    const sessionR = await canonicalPath(
+      expandHome(session.runtimeMetadata.runtimePath),
+    );
+    if (sessionR !== target) {
+      continue;
+    }
+    const packageManager = hasPackageManager(session)
+      ? session.getPackageManager?.()
+      : undefined;
+    if (packageManager) {
+      return packageManager;
+    }
+  }
+  return undefined;
 }
 
 export async function getPreferredRuntimeFromPositron(
@@ -53,12 +131,7 @@ export async function getPreferredRuntimeFromPositron(
     }
 
     if (runtime) {
-      // Positron may return paths with a leading ~ which execFile cannot
-      // resolve (it doesn't use a shell). Expand it to the real home dir.
-      // https://github.com/posit-dev/positron/issues/12942
-      const interpreter = runtime.runtimePath.startsWith("~/")
-        ? path.join(os.homedir(), runtime.runtimePath.slice(1))
-        : runtime.runtimePath;
+      const interpreter = expandHome(runtime.runtimePath);
       console.log("Using selected %s interpreter: %s", languageId, interpreter);
       return interpreter;
     }

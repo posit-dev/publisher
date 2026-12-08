@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { PositronRSettings } from "../api/types/positron";
 import {
   getRPackages,
+  installRenv,
+  isRenvInstalled,
   readLockfile,
   repoURLFromOptions,
   scanRPackages,
@@ -490,5 +492,92 @@ describe("scanRPackages", () => {
     expect(mockFileExistsAt).toHaveBeenCalledWith(
       path.join("/project", "renv.lock"),
     );
+  });
+});
+
+// --- renv availability tests ---
+
+describe("isRenvInstalled / installRenv", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockWriteFile.mockResolvedValue(undefined);
+    mockUnlink.mockResolvedValue(undefined);
+  });
+
+  function setupExecFile(err: Error | null, stdout: string, stderr = "") {
+    mockExecFile.mockImplementation(
+      (
+        _cmd: string,
+        _args: string[],
+        _opts: object,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        cb(err, stdout, stderr);
+      },
+    );
+  }
+
+  test("isRenvInstalled returns true when R can load renv", async () => {
+    setupExecFile(null, "RENV_INSTALLED");
+    await expect(isRenvInstalled("/usr/bin/R", "/project")).resolves.toBe(true);
+  });
+
+  test("isRenvInstalled returns false when R can't load renv", async () => {
+    setupExecFile(null, "RENV_MISSING");
+    await expect(isRenvInstalled("/usr/bin/R", "/project")).resolves.toBe(
+      false,
+    );
+  });
+
+  test("isRenvInstalled runs R like the scan does", async () => {
+    setupExecFile(null, "RENV_INSTALLED");
+    await isRenvInstalled("/usr/bin/R", "/my project");
+
+    const [tmpPath, script] = mockWriteFile.mock.calls[0]!;
+    expect(script).toContain('requireNamespace("renv", quietly = TRUE)');
+    const [cmd, args, opts] = mockExecFile.mock.calls[0]!;
+    expect(cmd).toBe("/usr/bin/R");
+    expect(args).toEqual(["--no-init-file", "-s", "-f", tmpPath]);
+    expect(opts.cwd).toBe("/my project");
+    expect(opts.env.RENV_CONFIG_AUTOLOADER_ENABLED).toBe("FALSE");
+    expect(mockUnlink).toHaveBeenCalledWith(tmpPath);
+  });
+
+  test("isRenvInstalled throws when R fails", async () => {
+    setupExecFile(new Error("spawn R ENOENT"), "");
+    await expect(isRenvInstalled("R", "/project")).rejects.toThrow(
+      "renv check failed: spawn R ENOENT",
+    );
+  });
+
+  test("isRenvInstalled throws on unexpected output", async () => {
+    setupExecFile(null, "something else");
+    await expect(isRenvInstalled("R", "/project")).rejects.toThrow(
+      "unexpected output",
+    );
+  });
+
+  test("installRenv installs from the given repository", async () => {
+    setupExecFile(null, "");
+    await installRenv("/usr/bin/R", "/project", "https://ppm.example.com/cran");
+
+    const [, script] = mockWriteFile.mock.calls[0]!;
+    expect(script).toContain('repoUrl <- "https://ppm.example.com/cran"');
+    expect(script).toContain('install.packages("renv")');
+    expect(script).toContain('requireNamespace("renv", quietly = TRUE)');
+  });
+
+  test("installRenv reports R errors", async () => {
+    setupExecFile(new Error("exit 1"), "", "renv could not be loaded");
+    await expect(
+      installRenv("/usr/bin/R", "/project", "https://cloud.r-project.org"),
+    ).rejects.toThrow("renv installation failed: renv could not be loaded");
+  });
+
+  test("installRenv rejects a repository URL with a double quote", async () => {
+    await expect(
+      installRenv("/usr/bin/R", "/project", 'https://bad"url'),
+    ).rejects.toThrow("Repository URL contains invalid characters");
+    expect(mockExecFile).not.toHaveBeenCalled();
   });
 });
