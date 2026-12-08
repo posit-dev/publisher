@@ -9,17 +9,56 @@ const mocks = vi.hoisted(() => ({
   getPositronRPackageManager: vi.fn(),
 }));
 
+// A minimal CancellationTokenSource. vi.mock factories are hoisted, so the
+// class must be defined in vi.hoisted too.
+const { FakeTokenSource } = vi.hoisted(() => {
+  class FakeTokenSource {
+    private listeners: Array<() => void> = [];
+    isCancellationRequested = false;
+    token = {
+      isCancellationRequested: false,
+      onCancellationRequested: (listener: () => void) => {
+        this.listeners.push(listener);
+        return {
+          dispose: () => {
+            this.listeners = this.listeners.filter((l) => l !== listener);
+          },
+        };
+      },
+    };
+    cancel() {
+      this.token.isCancellationRequested = true;
+      this.listeners.forEach((l) => l());
+    }
+    dispose() {}
+  }
+  return { FakeTokenSource };
+});
+type FakeTokenSource = InstanceType<typeof FakeTokenSource>;
+
+// The token handed to the progress task, so tests can cancel from the
+// notification.
+let progressTokenSource: FakeTokenSource;
+
 vi.mock("vscode", () => ({
+  CancellationTokenSource: FakeTokenSource,
   ProgressLocation: { Notification: 15 },
   window: {
     showWarningMessage: mocks.showWarningMessage,
-    withProgress: (_opts: unknown, task: () => Promise<unknown>) => task(),
+    withProgress: (
+      _opts: unknown,
+      task: (progress: unknown, token: unknown) => Promise<unknown>,
+    ) => {
+      progressTokenSource = new FakeTokenSource();
+      return task({}, progressTokenSource.token);
+    },
   },
 }));
 
 vi.mock("../interpreters/rPackages", () => ({
   isRenvInstalled: mocks.isRenvInstalled,
   installRenv: mocks.installRenv,
+  R_SCAN_TIMEOUT: 300_000,
   repoURLFromOptions: () => "https://repo.example.com",
 }));
 
@@ -27,14 +66,14 @@ vi.mock("./vscode", () => ({
   getPositronRPackageManager: mocks.getPositronRPackageManager,
 }));
 
-import { ensureRenvInstalled } from "./renv";
+import { ensureRenvInstalled, RenvInstallDeclinedError } from "./renv";
 
 const rPath = "/opt/R/bin/R";
 const cwd = "/my project";
 
 describe("ensureRenvInstalled", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     mocks.installRenv.mockResolvedValue(undefined);
     mocks.getPositronRPackageManager.mockResolvedValue(undefined);
   });
@@ -52,8 +91,8 @@ describe("ensureRenvInstalled", () => {
     mocks.isRenvInstalled.mockResolvedValue(false);
     mocks.showWarningMessage.mockResolvedValue(undefined);
 
-    await expect(ensureRenvInstalled(rPath, cwd)).rejects.toThrow(
-      "The renv R package is required",
+    await expect(ensureRenvInstalled(rPath, cwd)).rejects.toBeInstanceOf(
+      RenvInstallDeclinedError,
     );
     expect(mocks.installRenv).not.toHaveBeenCalled();
     expect(mocks.getPositronRPackageManager).not.toHaveBeenCalled();
@@ -72,16 +111,120 @@ describe("ensureRenvInstalled", () => {
     await ensureRenvInstalled(rPath, cwd);
 
     expect(mocks.getPositronRPackageManager).toHaveBeenCalledWith(rPath);
-    expect(packageManager.installPackages).toHaveBeenCalledWith([
-      { name: "renv" },
-    ]);
+    expect(packageManager.installPackages).toHaveBeenCalledWith(
+      [{ name: "renv" }],
+      expect.objectContaining({
+        onCancellationRequested: expect.any(Function),
+      }),
+    );
+    expect(mocks.installRenv).not.toHaveBeenCalled();
+  });
+
+  test("falls back to R when the session installs where R can't see it", async () => {
+    // Missing before, and still missing after, the session install.
+    mocks.isRenvInstalled.mockResolvedValue(false);
+    mocks.showWarningMessage.mockResolvedValue("Install renv");
+    const packageManager = {
+      installPackages: vi.fn().mockResolvedValue(undefined),
+    };
+    mocks.getPositronRPackageManager.mockResolvedValue(packageManager);
+
+    await ensureRenvInstalled(rPath, cwd);
+
+    expect(packageManager.installPackages).toHaveBeenCalled();
+    expect(mocks.installRenv).toHaveBeenCalledWith(
+      rPath,
+      cwd,
+      "https://repo.example.com",
+      expect.any(AbortSignal),
+    );
+  });
+
+  test("times out a session install that never finishes", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.isRenvInstalled.mockResolvedValue(false);
+      mocks.showWarningMessage.mockResolvedValue("Install renv");
+      let sessionToken: FakeTokenSource["token"] | undefined;
+      const packageManager = {
+        installPackages: vi.fn(
+          (_packages: unknown, token: FakeTokenSource["token"]) => {
+            sessionToken = token;
+            return new Promise<void>(() => {});
+          },
+        ),
+      };
+      mocks.getPositronRPackageManager.mockResolvedValue(packageManager);
+
+      const result = ensureRenvInstalled(rPath, cwd);
+      const assertion = expect(result).rejects.toThrow("timed out");
+      await vi.advanceTimersByTimeAsync(300_000);
+      await assertion;
+      expect(sessionToken?.isCancellationRequested).toBe(true);
+      expect(mocks.installRenv).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("cancels a session install from the progress notification", async () => {
+    mocks.isRenvInstalled.mockResolvedValue(false);
+    mocks.showWarningMessage.mockResolvedValue("Install renv");
+    let sessionToken: FakeTokenSource["token"] | undefined;
+    const packageManager = {
+      installPackages: vi.fn(
+        (_packages: unknown, token: FakeTokenSource["token"]) => {
+          sessionToken = token;
+          progressTokenSource.cancel();
+          return new Promise<void>(() => {});
+        },
+      ),
+    };
+    mocks.getPositronRPackageManager.mockResolvedValue(packageManager);
+
+    await expect(ensureRenvInstalled(rPath, cwd)).rejects.toThrow(
+      "renv installation was cancelled",
+    );
+    expect(sessionToken?.isCancellationRequested).toBe(true);
+    expect(mocks.installRenv).not.toHaveBeenCalled();
+  });
+
+  test("passes an aborting signal to install.packages() when the deploy is cancelled", async () => {
+    mocks.isRenvInstalled.mockResolvedValue(false);
+    mocks.showWarningMessage.mockResolvedValue("Install renv");
+    const deploy = new AbortController();
+    let installSignal: AbortSignal | undefined;
+    mocks.installRenv.mockImplementation(
+      (_r: string, _cwd: string, _repo: string, signal: AbortSignal) => {
+        installSignal = signal;
+        deploy.abort();
+        return Promise.reject(new Error("renv installation was cancelled"));
+      },
+    );
+
+    await expect(
+      ensureRenvInstalled(rPath, cwd, undefined, deploy.signal),
+    ).rejects.toThrow("cancelled");
+    expect(installSignal?.aborted).toBe(true);
+  });
+
+  test("does not install when the deploy is cancelled during the prompt", async () => {
+    mocks.isRenvInstalled.mockResolvedValue(false);
+    const deploy = new AbortController();
+    mocks.showWarningMessage.mockImplementation(() => {
+      deploy.abort();
+      return Promise.resolve("Install renv");
+    });
+
+    await expect(
+      ensureRenvInstalled(rPath, cwd, undefined, deploy.signal),
+    ).rejects.toThrow("cancelled");
+    expect(mocks.getPositronRPackageManager).not.toHaveBeenCalled();
     expect(mocks.installRenv).not.toHaveBeenCalled();
   });
 
   test("installs with R when there is no Positron session", async () => {
-    mocks.isRenvInstalled
-      .mockResolvedValueOnce(false)
-      .mockResolvedValueOnce(true);
+    mocks.isRenvInstalled.mockResolvedValue(false);
     mocks.showWarningMessage.mockResolvedValue("Install renv");
 
     await ensureRenvInstalled(rPath, cwd);
@@ -90,15 +233,7 @@ describe("ensureRenvInstalled", () => {
       rPath,
       cwd,
       "https://repo.example.com",
-    );
-  });
-
-  test("throws when renv is still missing after installation", async () => {
-    mocks.isRenvInstalled.mockResolvedValue(false);
-    mocks.showWarningMessage.mockResolvedValue("Install renv");
-
-    await expect(ensureRenvInstalled(rPath, cwd)).rejects.toThrow(
-      `the R interpreter at ${rPath} can't load it`,
+      expect.any(AbortSignal),
     );
   });
 

@@ -563,8 +563,76 @@ describe("isRenvInstalled / installRenv", () => {
 
     const [, script] = mockWriteFile.mock.calls[0]!;
     expect(script).toContain('repoUrl <- "https://ppm.example.com/cran"');
-    expect(script).toContain('install.packages("renv")');
+    expect(script).toContain('install.packages("renv", lib = lib)');
     expect(script).toContain('requireNamespace("renv", quietly = TRUE)');
+  });
+
+  test("installRenv creates R_LIBS_USER when the default library isn't writable", async () => {
+    setupExecFile(null, "");
+    await installRenv("/usr/bin/R", "/project", "https://cloud.r-project.org");
+
+    const [, script] = mockWriteFile.mock.calls[0]!;
+    expect(script).toContain("file.access(lib, 2) != 0");
+    expect(script).toContain('Sys.getenv("R_LIBS_USER")');
+    expect(script).toContain("dir.create(lib, recursive = TRUE");
+    expect(script).toContain(".libPaths(c(lib, .libPaths()))");
+  });
+
+  test("installRenv falls back to cloud.r-project.org when no repository is set", async () => {
+    setupExecFile(null, "");
+    await installRenv("/usr/bin/R", "/project", "");
+
+    const [, script] = mockWriteFile.mock.calls[0]!;
+    expect(script).toContain('repoUrl <- ""');
+    expect(script).toContain('"@CRAN@"');
+    expect(script).toContain(
+      'options(repos = c(CRAN = "https://cloud.r-project.org"))',
+    );
+  });
+
+  test("installRenv passes its abort signal to R", async () => {
+    setupExecFile(null, "");
+    const controller = new AbortController();
+    await installRenv(
+      "/usr/bin/R",
+      "/project",
+      "https://cloud.r-project.org",
+      controller.signal,
+    );
+
+    const [, , opts] = mockExecFile.mock.calls[0]!;
+    expect(opts.signal).toBe(controller.signal);
+  });
+
+  test("installRenv reports cancellation", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    setupExecFile(new Error("The operation was aborted"), "", "partial log");
+    await expect(
+      installRenv(
+        "/usr/bin/R",
+        "/project",
+        "https://cloud.r-project.org",
+        controller.signal,
+      ),
+    ).rejects.toThrow("renv installation was cancelled");
+  });
+
+  test("installRenv keeps only the end of a long R log", async () => {
+    const log = Array.from({ length: 50 }, (_, i) => `line ${i + 1}`).join(
+      "\n",
+    );
+    setupExecFile(new Error("exit 1"), "", log);
+
+    const failure = installRenv(
+      "/usr/bin/R",
+      "/project",
+      "https://cloud.r-project.org",
+    );
+
+    await expect(failure).rejects.toThrow("line 50");
+    await expect(failure).rejects.toThrow("line 31");
+    await expect(failure).rejects.not.toThrow(/line 30\n/);
   });
 
   test("installRenv reports R errors", async () => {

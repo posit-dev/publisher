@@ -53,7 +53,7 @@ async function canonicalPath(p: string): Promise<string> {
 function hasPackageManager(
   session: BaseLanguageRuntimeSession,
 ): session is BaseLanguageRuntimeSession &
-  Pick<LanguageRuntimeSession, "getPackageManager"> {
+  Required<Pick<LanguageRuntimeSession, "getPackageManager">> {
   return (
     "getPackageManager" in session &&
     typeof session.getPackageManager === "function"
@@ -93,7 +93,7 @@ export async function getPositronRPackageManager(
       continue;
     }
     const packageManager = hasPackageManager(session)
-      ? session.getPackageManager?.()
+      ? session.getPackageManager()
       : undefined;
     if (packageManager) {
       return packageManager;

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Deploying an R project that has no `renv.lock` no longer fails with "there is no package called 'renv'" when the renv package isn't installed. Publisher checks for renv before scanning your project's R dependencies and offers to install it. In Positron, renv is installed through the running R session's package manager when that session uses the same R interpreter; otherwise Publisher runs `install.packages("renv")` with that interpreter, using your Positron repository settings. The same check runs when you click "Set up renv". (#4512)
+- When deploying an R project without an `renv.lock`, Publisher checks that the renv package is installed and offers to install it. This check also runs for "Set up renv". (#4512)
 
 ## [2.14.0]
 
