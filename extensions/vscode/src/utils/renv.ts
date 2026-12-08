@@ -10,13 +10,15 @@ import {
 import type { PositronRSettings } from "../api/types/positron";
 import {
   installRenv,
+  installRepoURLFromOptions,
   isRenvInstalled,
   R_SCAN_TIMEOUT,
-  repoURLFromOptions,
 } from "../interpreters/rPackages";
+import { logger } from "../logging";
 import { getPositronRPackageManager } from "./vscode";
 
 const INSTALL_RENV = "Install renv";
+const CANCELLED_MESSAGE = "renv installation was cancelled";
 
 /** Thrown when the user chooses not to install renv. */
 export class RenvInstallDeclinedError extends Error {
@@ -37,12 +39,12 @@ export class RenvInstallDeclinedError extends Error {
  *
  * If renv is missing, ask the user whether to install it. The install goes
  * through the package manager of a running Positron R session that uses the
- * same interpreter, when there is one. If there is no such session, or the
- * session installed renv into a library that `rPath` doesn't see,
- * `install.packages()` is run with `rPath`.
+ * same interpreter, when there is one. If there is no such session, the
+ * session install fails or times out, or the session installed renv into a
+ * library that `rPath` doesn't see, `install.packages()` is run with `rPath`.
  *
- * The installation can be cancelled from its progress notification or
- * through `signal`.
+ * The check and the installation can be cancelled through `signal`, and the
+ * installation also from its progress notification.
  *
  * Throws RenvInstallDeclinedError if the user declines, and an Error if the
  * installation fails or is cancelled.
@@ -53,7 +55,7 @@ export async function ensureRenvInstalled(
   positronR?: PositronRSettings,
   signal?: AbortSignal,
 ): Promise<void> {
-  if (await isRenvInstalled(rPath, cwd)) {
+  if (await isRenvInstalled(rPath, cwd, signal)) {
     return;
   }
 
@@ -82,30 +84,30 @@ export async function ensureRenvInstalled(
       signal?.addEventListener("abort", onAbort);
       const tokenListener = token.onCancellationRequested(onAbort);
       try {
-        const packageManager = await getPositronRPackageManager(rPath);
-        if (packageManager) {
-          await installWithTimeout(
-            (cancellationToken) =>
-              packageManager.installPackages(
-                [{ name: "renv" }],
-                cancellationToken,
-              ),
-            controller.signal,
-          );
-          throwIfCancelled(controller.signal);
+        if (await installWithPositronSession(rPath, controller.signal)) {
           // The session may install into a library that the scan's R
           // doesn't use (e.g. an renv-activated project library).
-          if (await isRenvInstalled(rPath, cwd)) {
+          if (await isRenvInstalled(rPath, cwd, controller.signal)) {
             return;
           }
+          logger.info(
+            `renv was installed through the Positron R session, but ${rPath} can't load it; installing with install.packages()`,
+          );
         }
-        // installRenv fails if R still can't load renv afterwards.
         await installRenv(
           rPath,
           cwd,
-          repoURLFromOptions(positronR),
+          installRepoURLFromOptions(positronR),
           controller.signal,
         );
+        // installRenv checks in its own R process, which put the library on
+        // .libPaths() itself; check that a new R process finds it too.
+        if (!(await isRenvInstalled(rPath, cwd, controller.signal))) {
+          throw new Error(
+            `renv was installed, but the R interpreter at ${rPath} can't load it. ` +
+              "Check R's library paths (.libPaths()), or add an renv.lock file to the project.",
+          );
+        }
       } finally {
         signal?.removeEventListener("abort", onAbort);
         tokenListener.dispose();
@@ -116,8 +118,39 @@ export async function ensureRenvInstalled(
 
 function throwIfCancelled(signal: AbortSignal | undefined): void {
   if (signal?.aborted) {
-    throw new Error("renv installation was cancelled");
+    throw new Error(CANCELLED_MESSAGE);
   }
+}
+
+/**
+ * Install renv through a running Positron R session that uses the R at
+ * `rPath`. Returns true if the session reported success, and false if there
+ * is no such session or its install failed or timed out, so that the caller
+ * can install with R instead. Throws if `signal` aborts.
+ */
+async function installWithPositronSession(
+  rPath: string,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const packageManager = await getPositronRPackageManager(rPath);
+  if (!packageManager) {
+    return false;
+  }
+  try {
+    await installWithTimeout(
+      (cancellationToken) =>
+        packageManager.installPackages([{ name: "renv" }], cancellationToken),
+      signal,
+    );
+  } catch (error: unknown) {
+    throwIfCancelled(signal);
+    logger.warn(
+      `Installing renv through the Positron R session failed; installing with install.packages(): ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return false;
+  }
+  throwIfCancelled(signal);
+  return true;
 }
 
 /**
@@ -138,16 +171,11 @@ async function installWithTimeout(
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
           source.cancel();
-          reject(
-            new Error(
-              "renv installation timed out waiting for the R session. " +
-                "Make sure the R console isn't busy, then try again.",
-            ),
-          );
+          reject(new Error("timed out waiting for the R session"));
         }, R_SCAN_TIMEOUT);
         onAbort = () => {
           source.cancel();
-          reject(new Error("renv installation was cancelled"));
+          reject(new Error(CANCELLED_MESSAGE));
         };
         if (signal.aborted) {
           onAbort();

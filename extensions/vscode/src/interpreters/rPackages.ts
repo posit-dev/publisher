@@ -110,6 +110,26 @@ export function repoURLFromOptions(settings?: PositronRSettings): string {
   return repoURLFrom(mode, ppm);
 }
 
+/**
+ * Compute the repository URL for installing renv with R directly.
+ *
+ * Unlike repoURLFromOptions, this returns "" when the settings don't name a
+ * repository (no settings, as in VS Code, or "auto" with no Package Manager
+ * URL), so the install uses the repositories R itself is configured with,
+ * such as an internal mirror set in Rprofile.site.
+ */
+export function installRepoURLFromOptions(
+  settings?: PositronRSettings,
+): string {
+  const mode =
+    (settings?.defaultRepositories ?? "").trim().toLowerCase() || "auto";
+  const ppm = (settings?.packageManagerRepository ?? "").trim();
+  if (mode === "auto" && !ppm) {
+    return "";
+  }
+  return repoURLFrom(mode, ppm);
+}
+
 function repoURLFrom(mode: string, ppm: string): string {
   switch (mode) {
     case "auto":
@@ -247,16 +267,19 @@ export async function scanRPackages(
  * autoloader disabled, same working directory), so the answer matches the
  * library that the scan will see.
  *
- * Throws if R itself cannot be run.
+ * Throws if R itself cannot be run, or if the check is aborted through
+ * `signal`.
  */
 export async function isRenvInstalled(
   rPath: string,
   cwd: string,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   const script = `cat(if (requireNamespace("renv", quietly = TRUE)) "RENV_INSTALLED" else "RENV_MISSING")`;
   const stdout = await runRScriptText(rPath, script, cwd, {
     label: "renv check",
     timeout: 30_000,
+    signal,
   });
   if (stdout.includes("RENV_INSTALLED")) {
     return true;
@@ -269,16 +292,17 @@ export async function isRenvInstalled(
 
 /**
  * Install renv for the R at `rPath`, using `repoURL` as the CRAN repository
- * when it is non-empty (and cloud.r-project.org when it is empty and R has
- * no CRAN mirror configured).
+ * when it is non-empty. When it is empty, R's own repository settings are
+ * used, with cloud.r-project.org if R has no CRAN mirror configured.
  *
  * R's non-interactive `install.packages()` won't create a personal library,
  * so when the default library isn't writable this creates `R_LIBS_USER` and
  * installs there. R adds that directory to the library path at startup once
- * it exists, so the dependency scan sees renv too.
+ * it exists, so the dependency scan sees renv too; callers should confirm
+ * that with `isRenvInstalled`.
  *
  * Throws if the installation fails, is aborted through `signal`, or renv
- * still can't be loaded afterwards.
+ * can't be loaded in the installing R process afterwards.
  */
 export async function installRenv(
   rPath: string,
@@ -294,8 +318,16 @@ export async function installRenv(
   } else if (identical(unname(getOption("repos")["CRAN"]), "@CRAN@")) {
     options(repos = c(CRAN = "https://cloud.r-project.org"))
   }
+  # file.access() can't tell whether a directory is writable on Windows, so
+  # try creating one, as install.packages() itself does.
+  canWrite <- function(dir) {
+    probe <- file.path(dir, paste0("_publisher_probe_", Sys.getpid()))
+    ok <- suppressWarnings(dir.create(probe, showWarnings = FALSE))
+    unlink(probe, recursive = TRUE)
+    ok
+  }
   lib <- .libPaths()[1]
-  if (file.access(lib, 2) != 0) {
+  if (!canWrite(lib)) {
     lib <- strsplit(Sys.getenv("R_LIBS_USER"), .Platform$path.sep)[[1]][1]
     if (is.na(lib) || !nzchar(lib)) {
       stop("the default R library is not writable and R_LIBS_USER is not set")

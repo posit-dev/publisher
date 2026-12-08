@@ -59,7 +59,11 @@ vi.mock("../interpreters/rPackages", () => ({
   isRenvInstalled: mocks.isRenvInstalled,
   installRenv: mocks.installRenv,
   R_SCAN_TIMEOUT: 300_000,
-  repoURLFromOptions: () => "https://repo.example.com",
+  installRepoURLFromOptions: () => "https://repo.example.com",
+}));
+
+vi.mock("../logging", () => ({
+  logger: { info: vi.fn(), warn: vi.fn() },
 }));
 
 vi.mock("./vscode", () => ({
@@ -83,8 +87,21 @@ describe("ensureRenvInstalled", () => {
 
     await ensureRenvInstalled(rPath, cwd);
 
-    expect(mocks.isRenvInstalled).toHaveBeenCalledWith(rPath, cwd);
+    expect(mocks.isRenvInstalled).toHaveBeenCalledWith(rPath, cwd, undefined);
     expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+  });
+
+  test("passes the deploy's signal to the renv check", async () => {
+    mocks.isRenvInstalled.mockResolvedValue(true);
+    const deploy = new AbortController();
+
+    await ensureRenvInstalled(rPath, cwd, undefined, deploy.signal);
+
+    expect(mocks.isRenvInstalled).toHaveBeenCalledWith(
+      rPath,
+      cwd,
+      deploy.signal,
+    );
   });
 
   test("throws without installing when the user declines", async () => {
@@ -122,7 +139,10 @@ describe("ensureRenvInstalled", () => {
 
   test("falls back to R when the session installs where R can't see it", async () => {
     // Missing before, and still missing after, the session install.
-    mocks.isRenvInstalled.mockResolvedValue(false);
+    mocks.isRenvInstalled
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
     mocks.showWarningMessage.mockResolvedValue("Install renv");
     const packageManager = {
       installPackages: vi.fn().mockResolvedValue(undefined),
@@ -140,10 +160,12 @@ describe("ensureRenvInstalled", () => {
     );
   });
 
-  test("times out a session install that never finishes", async () => {
+  test("falls back to R when a session install never finishes", async () => {
     vi.useFakeTimers();
     try {
-      mocks.isRenvInstalled.mockResolvedValue(false);
+      mocks.isRenvInstalled
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
       mocks.showWarningMessage.mockResolvedValue("Install renv");
       let sessionToken: FakeTokenSource["token"] | undefined;
       const packageManager = {
@@ -157,11 +179,10 @@ describe("ensureRenvInstalled", () => {
       mocks.getPositronRPackageManager.mockResolvedValue(packageManager);
 
       const result = ensureRenvInstalled(rPath, cwd);
-      const assertion = expect(result).rejects.toThrow("timed out");
       await vi.advanceTimersByTimeAsync(300_000);
-      await assertion;
+      await result;
       expect(sessionToken?.isCancellationRequested).toBe(true);
-      expect(mocks.installRenv).not.toHaveBeenCalled();
+      expect(mocks.installRenv).toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -223,8 +244,36 @@ describe("ensureRenvInstalled", () => {
     expect(mocks.installRenv).not.toHaveBeenCalled();
   });
 
-  test("installs with R when there is no Positron session", async () => {
+  test("falls back to R when the session install fails", async () => {
+    mocks.isRenvInstalled
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    mocks.showWarningMessage.mockResolvedValue("Install renv");
+    const packageManager = {
+      installPackages: vi.fn().mockRejectedValue(new Error("pak failed")),
+    };
+    mocks.getPositronRPackageManager.mockResolvedValue(packageManager);
+
+    await ensureRenvInstalled(rPath, cwd);
+
+    expect(packageManager.installPackages).toHaveBeenCalled();
+    expect(mocks.installRenv).toHaveBeenCalled();
+  });
+
+  test("fails when a new R process can't load renv after installing", async () => {
     mocks.isRenvInstalled.mockResolvedValue(false);
+    mocks.showWarningMessage.mockResolvedValue("Install renv");
+
+    await expect(ensureRenvInstalled(rPath, cwd)).rejects.toThrow(
+      "can't load it",
+    );
+    expect(mocks.installRenv).toHaveBeenCalled();
+  });
+
+  test("installs with R when there is no Positron session", async () => {
+    mocks.isRenvInstalled
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
     mocks.showWarningMessage.mockResolvedValue("Install renv");
 
     await ensureRenvInstalled(rPath, cwd);

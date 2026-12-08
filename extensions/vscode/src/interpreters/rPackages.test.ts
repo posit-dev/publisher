@@ -6,6 +6,7 @@ import type { PositronRSettings } from "../api/types/positron";
 import {
   getRPackages,
   installRenv,
+  installRepoURLFromOptions,
   isRenvInstalled,
   readLockfile,
   repoURLFromOptions,
@@ -253,6 +254,33 @@ describe("repoURLFromOptions", () => {
     expect(repoURLFromOptions(settings)).toBe(
       "https://packagemanager.posit.co/cran/latest",
     );
+  });
+});
+
+describe("installRepoURLFromOptions", () => {
+  test("uses R's own repositories without settings", () => {
+    expect(installRepoURLFromOptions(undefined)).toBe("");
+  });
+
+  test("uses R's own repositories in auto mode without a Package Manager URL", () => {
+    expect(installRepoURLFromOptions({ defaultRepositories: "auto" })).toBe("");
+    expect(installRepoURLFromOptions({ defaultRepositories: "" })).toBe("");
+  });
+
+  test("uses the Package Manager URL in auto mode", () => {
+    expect(
+      installRepoURLFromOptions({
+        defaultRepositories: "auto",
+        packageManagerRepository: "https://ppm.example.com/cran/",
+      }),
+    ).toBe("https://ppm.example.com/cran");
+  });
+
+  test("uses an explicitly chosen repository", () => {
+    expect(installRepoURLFromOptions({ defaultRepositories: "rstudio" })).toBe(
+      "https://cran.rstudio.com",
+    );
+    expect(installRepoURLFromOptions({ defaultRepositories: "none" })).toBe("");
   });
 });
 
@@ -543,6 +571,15 @@ describe("isRenvInstalled / installRenv", () => {
     expect(mockUnlink).toHaveBeenCalledWith(tmpPath);
   });
 
+  test("isRenvInstalled passes its abort signal to R", async () => {
+    setupExecFile(null, "RENV_INSTALLED");
+    const controller = new AbortController();
+    await isRenvInstalled("/usr/bin/R", "/project", controller.signal);
+
+    const [, , opts] = mockExecFile.mock.calls[0]!;
+    expect(opts.signal).toBe(controller.signal);
+  });
+
   test("isRenvInstalled throws when R fails", async () => {
     setupExecFile(new Error("spawn R ENOENT"), "");
     await expect(isRenvInstalled("R", "/project")).rejects.toThrow(
@@ -572,7 +609,8 @@ describe("isRenvInstalled / installRenv", () => {
     await installRenv("/usr/bin/R", "/project", "https://cloud.r-project.org");
 
     const [, script] = mockWriteFile.mock.calls[0]!;
-    expect(script).toContain("file.access(lib, 2) != 0");
+    expect(script).toContain("dir.create(probe");
+    expect(script).not.toContain("file.access(lib");
     expect(script).toContain('Sys.getenv("R_LIBS_USER")');
     expect(script).toContain("dir.create(lib, recursive = TRUE");
     expect(script).toContain(".libPaths(c(lib, .libPaths()))");

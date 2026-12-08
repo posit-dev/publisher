@@ -1504,17 +1504,20 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
     }
 
     try {
+      const r = await getRInterpreterPath();
+      const rPath = r?.rPath || "R";
+
+      // Collect IDE-controlled repo settings
+      const positron = getPositronRepoSettings();
+
+      // Before showProgress, so the install prompt and its own progress
+      // notification don't appear under an idle "Creating" notification.
+      await ensureRenvInstalled(rPath, projectDir, positron?.r);
+
       await showProgress(
         "Creating R Requirements File",
         Views.HomeView,
         async () => {
-          const r = await getRInterpreterPath();
-
-          // Collect IDE-controlled repo settings
-          const positron = getPositronRepoSettings();
-
-          const rPath = r?.rPath || "R";
-          await ensureRenvInstalled(rPath, projectDir, positron?.r);
           await scanRPackages(
             projectDir,
             rPath,
