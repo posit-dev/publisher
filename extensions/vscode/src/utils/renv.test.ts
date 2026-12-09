@@ -42,7 +42,7 @@ let progressTokenSource: FakeTokenSource;
 
 vi.mock("vscode", () => ({
   CancellationTokenSource: FakeTokenSource,
-  ProgressLocation: { Notification: 15 },
+  ProgressLocation: { Window: 10, Notification: 15 },
   window: {
     showWarningMessage: mocks.showWarningMessage,
     withProgress: (
@@ -164,6 +164,7 @@ describe("ensureRenvInstalled", () => {
     try {
       mocks.isRenvInstalled
         .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(false)
         .mockResolvedValueOnce(true);
       mocks.showWarningMessage.mockResolvedValue("Install renv");
       let sessionToken: FakeTokenSource["token"] | undefined;
@@ -182,6 +183,28 @@ describe("ensureRenvInstalled", () => {
       await result;
       expect(sessionToken?.isCancellationRequested).toBe(true);
       expect(mocks.installRenv).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("doesn't install again when a timed-out session install finished anyway", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.isRenvInstalled
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
+      mocks.showWarningMessage.mockResolvedValue("Install renv");
+      const packageManager = {
+        installPackages: vi.fn(() => new Promise<void>(() => {})),
+      };
+      mocks.getPositronRPackageManager.mockResolvedValue(packageManager);
+
+      const result = ensureRenvInstalled(rPath, cwd);
+      await vi.advanceTimersByTimeAsync(300_000);
+      await result;
+      expect(mocks.isRenvInstalled).toHaveBeenCalledTimes(2);
+      expect(mocks.installRenv).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
@@ -243,8 +266,36 @@ describe("ensureRenvInstalled", () => {
     expect(mocks.installRenv).not.toHaveBeenCalled();
   });
 
+  test("aborts the install when the deploy is cancelled just before the progress starts", async () => {
+    mocks.isRenvInstalled.mockResolvedValue(false);
+    mocks.showWarningMessage.mockResolvedValue("Install renv");
+    const deploy = new AbortController();
+    let installSignal: AbortSignal | undefined;
+    mocks.installRenv.mockImplementation(
+      (_r: string, _cwd: string, _repo: string, signal: AbortSignal) => {
+        installSignal = signal;
+        return Promise.reject(new Error("renv installation was cancelled"));
+      },
+    );
+    // Abort just before the progress task adds its abort listener, so the
+    // listener never fires.
+    const realAdd = deploy.signal.addEventListener.bind(deploy.signal);
+    vi.spyOn(deploy.signal, "addEventListener").mockImplementation(
+      (...args: Parameters<AbortSignal["addEventListener"]>) => {
+        deploy.abort();
+        realAdd(...args);
+      },
+    );
+
+    await expect(
+      ensureRenvInstalled(rPath, cwd, undefined, deploy.signal),
+    ).rejects.toThrow("cancelled");
+    expect(installSignal?.aborted).toBe(true);
+  });
+
   test("falls back to R when the session install fails", async () => {
     mocks.isRenvInstalled
+      .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(false)
       .mockResolvedValueOnce(true);
     mocks.showWarningMessage.mockResolvedValue("Install renv");

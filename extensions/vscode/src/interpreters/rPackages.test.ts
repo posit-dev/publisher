@@ -587,6 +587,14 @@ describe("isRenvInstalled / installRenv", () => {
     );
   });
 
+  test("isRenvInstalled says when R timed out", async () => {
+    const err = Object.assign(new Error("Command failed"), { killed: true });
+    setupExecFile(err, "");
+    await expect(isRenvInstalled("R", "/project")).rejects.toThrow(
+      "renv check timed out after 120 seconds",
+    );
+  });
+
   test("isRenvInstalled throws on unexpected output", async () => {
     setupExecFile(null, "something else");
     await expect(isRenvInstalled("R", "/project")).rejects.toThrow(
@@ -623,9 +631,8 @@ describe("isRenvInstalled / installRenv", () => {
     const [, script] = mockWriteFile.mock.calls[0]!;
     expect(script).toContain('repoUrl <- ""');
     expect(script).toContain('"@CRAN@"');
-    expect(script).toContain(
-      'options(repos = c(CRAN = "https://cloud.r-project.org"))',
-    );
+    expect(script).toContain("is.null(cran) || is.na(cran)");
+    expect(script).toContain('repos["CRAN"] <- "https://cloud.r-project.org"');
   });
 
   test("installRenv passes its abort signal to R", async () => {

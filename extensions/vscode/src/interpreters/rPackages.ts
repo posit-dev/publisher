@@ -17,6 +17,8 @@ import type { PositronRSettings } from "../api/types/positron";
 
 const DEFAULT_RENV_LOCKFILE = "renv.lock";
 const R_SCAN_TIMEOUT = 300_000; // 5 minutes — renv operations can be slow
+// Long enough for a slow R start (antivirus, a network-heavy Rprofile.site).
+const RENV_CHECK_TIMEOUT = 120_000; // 2 minutes
 const INSTALL_STDERR_TAIL_LINES = 20;
 
 // --- Lockfile reading ---
@@ -284,7 +286,7 @@ export async function isRenvInstalled(
   const script = `cat(if (requireNamespace("renv", quietly = TRUE)) "RENV_INSTALLED" else "RENV_MISSING")`;
   const stdout = await runRScriptText(rPath, script, cwd, {
     label: "renv check",
-    timeout: 30_000,
+    timeout: RENV_CHECK_TIMEOUT,
     signal,
   });
   if (stdout.includes("RENV_INSTALLED")) {
@@ -321,8 +323,14 @@ export async function installRenv(
   repoUrl <- "${repoURL}"
   if (nzchar(repoUrl)) {
     options(repos = c(CRAN = repoUrl))
-  } else if (identical(unname(getOption("repos")["CRAN"]), "@CRAN@")) {
-    options(repos = c(CRAN = "https://cloud.r-project.org"))
+  } else {
+    # Keep any other repositories, but make sure there is a usable CRAN.
+    repos <- getOption("repos")
+    cran <- unname(repos["CRAN"])
+    if (is.null(cran) || is.na(cran) || !nzchar(cran) || cran == "@CRAN@") {
+      repos["CRAN"] <- "https://cloud.r-project.org"
+      options(repos = repos)
+    }
   }
   # file.access() can't tell whether a directory is writable on Windows, so
   # try creating one, as install.packages() itself does.
@@ -415,6 +423,12 @@ function runRScript(
         if (error) {
           if (signal?.aborted) {
             reject(new Error(`${label} was cancelled`));
+            return;
+          }
+          if ((error as { killed?: boolean }).killed) {
+            reject(
+              new Error(`${label} timed out after ${timeout / 1000} seconds`),
+            );
             return;
           }
           const details =
