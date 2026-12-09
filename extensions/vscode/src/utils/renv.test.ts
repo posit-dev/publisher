@@ -58,7 +58,6 @@ vi.mock("vscode", () => ({
 vi.mock("../interpreters/rPackages", () => ({
   isRenvInstalled: mocks.isRenvInstalled,
   installRenv: mocks.installRenv,
-  R_SCAN_TIMEOUT: 300_000,
   installRepoURLFromOptions: () => "https://repo.example.com",
 }));
 

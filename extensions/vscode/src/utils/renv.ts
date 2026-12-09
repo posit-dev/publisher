@@ -12,13 +12,14 @@ import {
   installRenv,
   installRepoURLFromOptions,
   isRenvInstalled,
-  R_SCAN_TIMEOUT,
 } from "../interpreters/rPackages";
 import { logger } from "../logging";
 import { getPositronRPackageManager } from "./vscode";
 
 const INSTALL_RENV = "Install renv";
 const CANCELLED_MESSAGE = "renv installation was cancelled";
+// A busy R session queues the install behind whatever it is running.
+const SESSION_INSTALL_TIMEOUT = 300_000; // 5 minutes
 
 /** Thrown when the user chooses not to install renv. */
 export class RenvInstallDeclinedError extends Error {
@@ -155,8 +156,8 @@ async function installWithPositronSession(
 
 /**
  * Run a Positron package manager install, cancelling it when `signal` aborts
- * or after R_SCAN_TIMEOUT. A busy R session queues the install behind
- * whatever it is running, so without a limit it could wait indefinitely.
+ * or after SESSION_INSTALL_TIMEOUT, so a busy session can't make it wait
+ * indefinitely. Whether cancelling drops a queued install is up to Positron.
  */
 async function installWithTimeout(
   install: (token: CancellationToken) => PromiseLike<void>,
@@ -172,7 +173,7 @@ async function installWithTimeout(
         timer = setTimeout(() => {
           source.cancel();
           reject(new Error("timed out waiting for the R session"));
-        }, R_SCAN_TIMEOUT);
+        }, SESSION_INSTALL_TIMEOUT);
         onAbort = () => {
           source.cancel();
           reject(new Error(CANCELLED_MESSAGE));

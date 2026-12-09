@@ -16,7 +16,7 @@ import { fileExistsAt, readFileText } from "../utils/fsUtils";
 import type { PositronRSettings } from "../api/types/positron";
 
 const DEFAULT_RENV_LOCKFILE = "renv.lock";
-export const R_SCAN_TIMEOUT = 300_000; // 5 minutes — renv operations can be slow
+const R_SCAN_TIMEOUT = 300_000; // 5 minutes — renv operations can be slow
 const INSTALL_STDERR_TAIL_LINES = 20;
 
 // --- Lockfile reading ---
@@ -97,16 +97,21 @@ export async function getRPackages(
 
 // --- R dependency scanning ---
 
+function repoSettings(settings?: PositronRSettings): {
+  mode: string;
+  ppm: string;
+} {
+  return {
+    mode: (settings?.defaultRepositories ?? "").trim().toLowerCase() || "auto",
+    ppm: (settings?.packageManagerRepository ?? "").trim(),
+  };
+}
+
 /**
  * Compute the CRAN repository URL from Positron R settings.
  */
 export function repoURLFromOptions(settings?: PositronRSettings): string {
-  if (!settings) {
-    return repoURLFrom("auto", "");
-  }
-  const mode =
-    (settings.defaultRepositories ?? "").trim().toLowerCase() || "auto";
-  const ppm = (settings.packageManagerRepository ?? "").trim();
+  const { mode, ppm } = repoSettings(settings);
   return repoURLFrom(mode, ppm);
 }
 
@@ -116,14 +121,15 @@ export function repoURLFromOptions(settings?: PositronRSettings): string {
  * Unlike repoURLFromOptions, this returns "" when the settings don't name a
  * repository (no settings, as in VS Code, or "auto" with no Package Manager
  * URL), so the install uses the repositories R itself is configured with,
- * such as an internal mirror set in Rprofile.site.
+ * such as an internal mirror set in Rprofile.site. The scan keeps
+ * cloud.r-project.org as its default because that URL is recorded in the
+ * lockfile and the manifest, so it has to be one Connect can reach; an
+ * install only has to work from this machine.
  */
 export function installRepoURLFromOptions(
   settings?: PositronRSettings,
 ): string {
-  const mode =
-    (settings?.defaultRepositories ?? "").trim().toLowerCase() || "auto";
-  const ppm = (settings?.packageManagerRepository ?? "").trim();
+  const { mode, ppm } = repoSettings(settings);
   if (mode === "auto" && !ppm) {
     return "";
   }
