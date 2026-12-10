@@ -205,6 +205,6 @@ The E2E setup installs a local `op` binary to `test/bin/op`, but the Connect Clo
 
 Tests run automatically in GitHub Actions after unit tests pass. The workflow:
 
-- Uses `CONNECT_LICENSE` secret for licensing
+- Uses the org-level `CONNECT_LICENSE_TESTING` secret for licensing
 - Uploads screenshots as artifacts on failure
 - Supports video recording via `ACTIONS_STEP_DEBUG=true`
