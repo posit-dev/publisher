@@ -13,9 +13,7 @@ on:
         type: boolean
         default: false
     secrets:
-      CONNECT_LICENSE:
-        required: true
-      CONNECT_LICENSE_FILE:
+      CONNECT_LICENSE_TESTING:
         required: true
       WORKBENCH_LICENSE:
         required: true
@@ -220,7 +218,7 @@ jobs:
         uses: posit-dev/with-connect@main
         with:
           version: ${{ matrix.connect-version }}
-          license: ${{ secrets.CONNECT_LICENSE_FILE }}
+          license: ${{ secrets.CONNECT_LICENSE_TESTING }}
           port: 3939
           command: |
             cd test/e2e
