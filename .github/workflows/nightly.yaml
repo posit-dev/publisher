@@ -12,8 +12,7 @@ jobs:
     needs: [package]
     uses: ./.github/workflows/e2e.yaml
     secrets:
-      CONNECT_LICENSE: ${{ secrets.CONNECT_LICENSE }}
-      CONNECT_LICENSE_FILE: ${{ secrets.CONNECT_LICENSE_FILE }}
+      CONNECT_LICENSE_TESTING: ${{ secrets.CONNECT_LICENSE_TESTING }}
       WORKBENCH_LICENSE: ${{ secrets.WORKBENCH_LICENSE }}
       PCC_USER_CCQA3: ${{ secrets.PCC_USER_CCQA3 }}
 
