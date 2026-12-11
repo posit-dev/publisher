@@ -39,6 +39,7 @@ import {
   setRecordContentInfo,
   lockfileToDeploymentRenv,
   DEPLOYMENT_SCHEMA_URL,
+  type EnsureRenv,
   type PublishEvent,
   type PublishStep,
   type PublishResult,
@@ -82,6 +83,8 @@ export type ConnectPublishOptions = {
   rPath?: string;
   /** Positron IDE R settings (for repo URL computation). */
   positronR?: PositronRSettings;
+  /** Makes sure renv is installed before scanning R dependencies without a lockfile. */
+  ensureRenv?: EnsureRenv;
   /** Publisher version string. */
   clientVersion: string;
   /** Progress callback invoked at each step boundary. */
@@ -107,6 +110,7 @@ export async function connectPublish({
   secrets,
   rPath,
   positronR,
+  ensureRenv,
   clientVersion,
   onProgress,
   signal,
@@ -192,6 +196,7 @@ export async function connectPublish({
       rPath,
       positronR,
       onProgress,
+      ensureRenv,
     );
 
     onProgress({

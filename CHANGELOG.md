@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- When deploying an R project without an `renv.lock`, Publisher checks that the renv package is installed and offers to install it. This check also runs for "Set up renv". (#4512)
+
 ## [2.14.0]
 
 ### Added

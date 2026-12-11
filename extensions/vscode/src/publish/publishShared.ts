@@ -210,6 +210,13 @@ export async function writePublishRecord(
 // Manifest building (R scan-if-missing logic)
 // ---------------------------------------------------------------------------
 
+/**
+ * Called before scanning R dependencies with renv, to make sure renv is
+ * available to the R at `rPath` (e.g. by offering to install it).
+ * Should throw if renv is not available.
+ */
+export type EnsureRenv = (rPath: string) => Promise<void>;
+
 export type ManifestResult = {
   manifest: Manifest;
   /** Absolute path to the lockfile used for R packages, if any. */
@@ -224,6 +231,7 @@ export async function buildManifest(
   rPath: string | undefined,
   positronR: PositronRSettings | undefined,
   onProgress: (event: PublishEvent) => void,
+  ensureRenv?: EnsureRenv,
 ): Promise<ManifestResult> {
   const manifest = manifestFromConfig(config);
   let lockfilePath: string | undefined;
@@ -300,6 +308,15 @@ export async function buildManifest(
           "R interpreter is required to scan for R package dependencies, " +
             "but none was found. Install R or provide an renv.lock file.",
         );
+      }
+
+      if (ensureRenv) {
+        onProgress({
+          step: "createManifest",
+          status: "log",
+          message: "Checking that the renv package is installed",
+        });
+        await ensureRenv(rPath);
       }
 
       onProgress({

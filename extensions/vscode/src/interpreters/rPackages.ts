@@ -17,6 +17,9 @@ import type { PositronRSettings } from "../api/types/positron";
 
 const DEFAULT_RENV_LOCKFILE = "renv.lock";
 const R_SCAN_TIMEOUT = 300_000; // 5 minutes — renv operations can be slow
+// Long enough for a slow R start (antivirus, a network-heavy Rprofile.site).
+const RENV_CHECK_TIMEOUT = 120_000; // 2 minutes
+const INSTALL_STDERR_TAIL_LINES = 20;
 
 // --- Lockfile reading ---
 
@@ -96,16 +99,42 @@ export async function getRPackages(
 
 // --- R dependency scanning ---
 
+function repoSettings(settings?: PositronRSettings): {
+  mode: string;
+  ppm: string;
+} {
+  return {
+    mode: (settings?.defaultRepositories ?? "").trim().toLowerCase() || "auto",
+    ppm: (settings?.packageManagerRepository ?? "").trim(),
+  };
+}
+
 /**
  * Compute the CRAN repository URL from Positron R settings.
  */
 export function repoURLFromOptions(settings?: PositronRSettings): string {
-  if (!settings) {
-    return repoURLFrom("auto", "");
+  const { mode, ppm } = repoSettings(settings);
+  return repoURLFrom(mode, ppm);
+}
+
+/**
+ * Compute the repository URL for installing renv with R directly.
+ *
+ * Unlike repoURLFromOptions, this returns "" when the settings don't name a
+ * repository (no settings, as in VS Code, or "auto" with no Package Manager
+ * URL), so the install uses the repositories R itself is configured with,
+ * such as an internal mirror set in Rprofile.site. The scan keeps
+ * cloud.r-project.org as its default because that URL is recorded in the
+ * lockfile and the manifest, so it has to be one Connect can reach; an
+ * install only has to work from this machine.
+ */
+export function installRepoURLFromOptions(
+  settings?: PositronRSettings,
+): string {
+  const { mode, ppm } = repoSettings(settings);
+  if (mode === "auto" && !ppm) {
+    return "";
   }
-  const mode =
-    (settings.defaultRepositories ?? "").trim().toLowerCase() || "auto";
-  const ppm = (settings.packageManagerRepository ?? "").trim();
   return repoURLFrom(mode, ppm);
 }
 
@@ -227,23 +256,7 @@ export async function scanRPackages(
   invisible()
 })()`;
 
-  // Write script to a temp file
-  const tmpFile = path.join(
-    os.tmpdir(),
-    `publisher-renv-${Date.now()}-${Math.random().toString(36).slice(2)}.R`,
-  );
-  await writeFile(tmpFile, script, "utf-8");
-
-  try {
-    await runRScript(rPath, tmpFile, projectDir);
-  } finally {
-    // Clean up temp file
-    try {
-      await unlink(tmpFile);
-    } catch {
-      // Ignore cleanup errors
-    }
-  }
+  await runRScriptText(rPath, script, projectDir, { label: "R scan" });
 
   // Verify the lockfile was created in the target directory
   const lockfilePath = path.join(targetDir, lockfileName);
@@ -253,29 +266,182 @@ export async function scanRPackages(
   }
 }
 
+// --- renv availability ---
+
+/**
+ * Report whether the renv package can be loaded by the R at `rPath`.
+ *
+ * R is run the same way `scanRPackages` runs it (no init file, renv
+ * autoloader disabled, same working directory), so the answer matches the
+ * library that the scan will see.
+ *
+ * Throws if R itself cannot be run, or if the check is aborted through
+ * `signal`.
+ */
+export async function isRenvInstalled(
+  rPath: string,
+  cwd: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const script = `cat(if (requireNamespace("renv", quietly = TRUE)) "RENV_INSTALLED" else "RENV_MISSING")`;
+  const stdout = await runRScriptText(rPath, script, cwd, {
+    label: "renv check",
+    timeout: RENV_CHECK_TIMEOUT,
+    signal,
+  });
+  if (stdout.includes("RENV_INSTALLED")) {
+    return true;
+  }
+  if (stdout.includes("RENV_MISSING")) {
+    return false;
+  }
+  throw new Error(`renv check failed: unexpected output from R: ${stdout}`);
+}
+
+/**
+ * Install renv for the R at `rPath`, using `repoURL` as the CRAN repository
+ * when it is non-empty. When it is empty, R's own repository settings are
+ * used, with cloud.r-project.org if R has no CRAN mirror configured.
+ *
+ * R's non-interactive `install.packages()` won't create a personal library,
+ * so when the default library isn't writable this creates `R_LIBS_USER` and
+ * installs there. R adds that directory to the library path at startup once
+ * it exists, so the dependency scan sees renv too; callers should confirm
+ * that with `isRenvInstalled`.
+ *
+ * Throws if the installation fails, is aborted through `signal`, or renv
+ * can't be loaded in the installing R process afterwards.
+ */
+export async function installRenv(
+  rPath: string,
+  cwd: string,
+  repoURL: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  validateRStringLiteral(repoURL, "Repository URL");
+  const script = `(function(){
+  repoUrl <- "${repoURL}"
+  if (nzchar(repoUrl)) {
+    options(repos = c(CRAN = repoUrl))
+  } else {
+    # Keep any other repositories, but make sure there is a usable CRAN.
+    repos <- getOption("repos")
+    cran <- unname(repos["CRAN"])
+    if (is.null(cran) || is.na(cran) || !nzchar(cran) || cran == "@CRAN@") {
+      repos["CRAN"] <- "https://cloud.r-project.org"
+      options(repos = repos)
+    }
+  }
+  # file.access() can't tell whether a directory is writable on Windows, so
+  # try creating one, as install.packages() itself does.
+  canWrite <- function(dir) {
+    probe <- file.path(dir, paste0("_publisher_probe_", Sys.getpid()))
+    ok <- suppressWarnings(dir.create(probe, showWarnings = FALSE))
+    unlink(probe, recursive = TRUE)
+    ok
+  }
+  lib <- .libPaths()[1]
+  if (!canWrite(lib)) {
+    lib <- strsplit(Sys.getenv("R_LIBS_USER"), .Platform$path.sep)[[1]][1]
+    if (is.na(lib) || !nzchar(lib)) {
+      stop("the default R library is not writable and R_LIBS_USER is not set")
+    }
+    lib <- path.expand(lib)
+    dir.create(lib, recursive = TRUE, showWarnings = FALSE)
+    .libPaths(c(lib, .libPaths()))
+  }
+  install.packages("renv", lib = lib)
+  if (!requireNamespace("renv", quietly = TRUE)) {
+    stop("renv could not be loaded after installation")
+  }
+  invisible()
+})()`;
+  await runRScriptText(rPath, script, cwd, {
+    label: "renv installation",
+    signal,
+    stderrTailLines: INSTALL_STDERR_TAIL_LINES,
+  });
+}
+
+type RScriptOptions = {
+  /** Names the operation in error messages, e.g. "R scan". */
+  label: string;
+  timeout?: number;
+  signal?: AbortSignal;
+  /** Keep only the last N lines of stderr in error messages. */
+  stderrTailLines?: number;
+};
+
+/**
+ * Write an R script to a temp file, run it with `rPath`, and return stdout.
+ */
+async function runRScriptText(
+  rPath: string,
+  script: string,
+  cwd: string,
+  options: RScriptOptions,
+): Promise<string> {
+  const tmpFile = path.join(
+    os.tmpdir(),
+    `publisher-renv-${Date.now()}-${Math.random().toString(36).slice(2)}.R`,
+  );
+  await writeFile(tmpFile, script, "utf-8");
+
+  try {
+    return await runRScript(rPath, tmpFile, cwd, options);
+  } finally {
+    try {
+      await unlink(tmpFile);
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+}
+
+function tailLines(text: string, count: number): string {
+  const lines = text.trimEnd().split(/\r?\n/);
+  return lines.length > count ? lines.slice(-count).join("\n") : text;
+}
+
 function runRScript(
   rPath: string,
   scriptFile: string,
   cwd: string,
-): Promise<void> {
+  { label, timeout = R_SCAN_TIMEOUT, signal, stderrTailLines }: RScriptOptions,
+): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       rPath,
       ["--no-init-file", "-s", "-f", scriptFile],
       {
         cwd,
-        timeout: R_SCAN_TIMEOUT,
+        timeout,
+        signal,
         env: { ...process.env, RENV_CONFIG_AUTOLOADER_ENABLED: "FALSE" },
       },
-      (error, _stdout, stderr) => {
+      (error, stdout, stderr) => {
         if (error) {
-          const msg = stderr
-            ? `R scan failed: ${stderr}`
-            : `R scan failed: ${error.message}`;
+          if (signal?.aborted) {
+            reject(new Error(`${label} was cancelled`));
+            return;
+          }
+          if ((error as { killed?: boolean }).killed) {
+            reject(
+              new Error(`${label} timed out after ${timeout / 1000} seconds`),
+            );
+            return;
+          }
+          const details =
+            stderr && stderrTailLines
+              ? tailLines(stderr, stderrTailLines)
+              : stderr;
+          const msg = details
+            ? `${label} failed: ${details}`
+            : `${label} failed: ${error.message}`;
           reject(new Error(msg));
           return;
         }
-        resolve();
+        resolve(stdout ?? "");
       },
     );
   });

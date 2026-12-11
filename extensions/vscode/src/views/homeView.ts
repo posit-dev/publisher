@@ -89,6 +89,7 @@ import { EventStream } from "src/events";
 import { getPythonInterpreterPath, getRInterpreterPath } from "../utils/vscode";
 import { getInterpreterDefaults } from "src/interpreters";
 import { scanRPackages } from "src/interpreters/rPackages";
+import { ensureRenvInstalled, RenvInstallDeclinedError } from "src/utils/renv";
 import { scanPythonDependencies } from "src/interpreters/scanPythonDependencies";
 import {
   getSummaryStringFromError,
@@ -584,6 +585,8 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
               secrets,
               rPath: r?.rPath,
               positronR: positron.r,
+              ensureRenv: (rPath) =>
+                ensureRenvInstalled(rPath, absProjectDir, positron.r, signal),
               clientVersion,
               onProgress,
               signal,
@@ -622,6 +625,8 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
               secrets,
               rPath: r?.rPath,
               positronR: positron.r,
+              ensureRenv: (rPath) =>
+                ensureRenvInstalled(rPath, absProjectDir, positron.r, signal),
               clientVersion,
               onProgress,
               signal,
@@ -1499,18 +1504,23 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
     }
 
     try {
+      const r = await getRInterpreterPath();
+      const rPath = r?.rPath || "R";
+
+      // Collect IDE-controlled repo settings
+      const positron = getPositronRepoSettings();
+
+      // Before showProgress, so the install prompt and its own progress
+      // notification don't appear under an idle "Creating" notification.
+      await ensureRenvInstalled(rPath, projectDir, positron?.r);
+
       await showProgress(
         "Creating R Requirements File",
         Views.HomeView,
         async () => {
-          const r = await getRInterpreterPath();
-
-          // Collect IDE-controlled repo settings
-          const positron = getPositronRepoSettings();
-
           await scanRPackages(
             projectDir,
-            r?.rPath || "R",
+            rPath,
             relPathPackageFile,
             positron?.r,
           );
@@ -1532,6 +1542,9 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
         this.sendRefreshedFilesLists(),
       ]);
     } catch (error: unknown) {
+      if (error instanceof RenvInstallDeclinedError) {
+        return;
+      }
       const summary = getSummaryStringFromError(
         "homeView::onScanForRPackageRequirements",
         error,
