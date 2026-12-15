@@ -1132,7 +1132,7 @@ describe("uploadBundleWithMetadata", () => {
     expect(body.toString()).toContain(JSON.stringify(metadata));
   });
 
-  it("sends the archive's checksum, not the multipart body's", async () => {
+  it("sends no X-Content-Checksum with API key auth", async () => {
     mockRequest.mockResolvedValue(jsonResponse({ id: "b" }));
     const client = createClient();
     await client.uploadBundleWithMetadata(
@@ -1143,7 +1143,27 @@ describe("uploadBundleWithMetadata", () => {
       { source: "git" },
     );
     const call = mockRequest.mock.calls[0][0];
-    expect(call.headers["X-Content-Checksum"]).toBe(archiveChecksum);
+    expect(call.headers["X-Content-Checksum"]).toBeUndefined();
+  });
+
+  it("signs the archive's checksum with token auth", async () => {
+    mockRequest.mockResolvedValue(jsonResponse({ id: "b" }));
+    const { privateKeyBase64 } = generateTestKeyPair();
+    const client = new ConnectAPI({
+      url: BASE_URL,
+      token: "Tabc123",
+      privateKey: privateKeyBase64,
+    });
+    await client.uploadBundleWithMetadata(
+      contentId,
+      Readable.from([archiveBytes]),
+      archiveBytes.length,
+      archiveChecksum,
+      { source: "git" },
+    );
+    const config = mockRequest.mock.calls[0][0] as Record<string, unknown>;
+    const signedHeaders = config._signedHeaders as Record<string, string>;
+    expect(signedHeaders["X-Content-Checksum"]).toBe(archiveChecksum);
   });
 
   it("throws on non-2xx", async () => {
