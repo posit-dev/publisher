@@ -295,6 +295,9 @@ export interface LicenseStatus {
 }
 
 export interface ServerSettings {
+  /** Connect server version, e.g. "2025.12.0". Empty or absent when the
+   * server is configured to hide its version. */
+  version?: string;
   license: LicenseStatus;
   runtimes: string[];
   git_enabled: boolean;
