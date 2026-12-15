@@ -13,6 +13,8 @@ export type GitMetadata = {
   source_repo?: string;
   source_branch?: string;
   source_commit?: string;
+  /** Subject line of the HEAD commit message. */
+  source_description?: string;
 };
 
 const GIT_TIMEOUT_MS = 5000;
@@ -52,8 +54,9 @@ export async function detectGitMetadata(
     return undefined;
   }
 
-  const [commit, status, branch, remoteUrl] = await Promise.all([
+  const [commit, subject, status, branch, remoteUrl] = await Promise.all([
     runGit(projectDir, ["rev-parse", "HEAD"]),
+    runGit(projectDir, ["log", "-1", "--format=%s"]),
     runGit(projectDir, ["status", "--porcelain", "--", "."]),
     detectBranch(projectDir),
     detectRemoteUrl(projectDir),
@@ -62,6 +65,9 @@ export async function detectGitMetadata(
   const metadata: GitMetadata = { source: "git" };
   if (commit) {
     metadata.source_commit = status ? `${commit}-dirty` : commit;
+    if (subject) {
+      metadata.source_description = subject;
+    }
   }
   if (branch) {
     metadata.source_branch = branch;

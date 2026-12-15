@@ -95,7 +95,15 @@ describe.skipIf(!hasGit())("detectGitMetadata", () => {
     git(repo, "config", "commit.gpgsign", "false");
     fs.writeFileSync(path.join(project, "app.py"), "print('hi')\n");
     git(repo, "add", ".");
-    git(repo, "commit", "-q", "-m", "init");
+    git(
+      repo,
+      "commit",
+      "-q",
+      "-m",
+      "Add the app",
+      "-m",
+      "A body paragraph that is not sent.",
+    );
     return { repo, project };
   }
 
@@ -109,7 +117,7 @@ describe.skipIf(!hasGit())("detectGitMetadata", () => {
     expect(await detectGitMetadata(tmp)).toBeUndefined();
   });
 
-  test("reads commit, branch, and origin from a subdirectory", async () => {
+  test("reads commit, subject, branch, and origin from a subdirectory", async () => {
     const { repo, project } = initRepo();
     git(
       repo,
@@ -121,6 +129,7 @@ describe.skipIf(!hasGit())("detectGitMetadata", () => {
     expect(await detectGitMetadata(project)).toEqual({
       source: "git",
       source_commit: head(repo),
+      source_description: "Add the app",
       source_branch: "main",
       source_repo: "https://github.com/org/repo.git",
     });
