@@ -535,7 +535,8 @@ export class ConnectAPI {
    * followed by a `metadata` part holding a JSON object of strings. The body
    * is streamed: `openArchive` is called twice, once to compute the MD5 of
    * the full multipart body (needed for token-auth request signing) and
-   * once to stream it to the server.
+   * once, when the request body is read, to stream it to the server. This
+   * method closes every stream it opens.
    */
   async uploadBundleWithMetadata(
     contentId: ContentID,
@@ -555,12 +556,14 @@ export class ConnectAPI {
     hash.update(suffix);
     const checksum = hash.digest("base64");
 
-    const archive = openArchive();
+    // The archive is opened lazily, only once the body is being read, so a
+    // request that fails before sending (e.g. an interceptor error or an
+    // early abort) leaves no stream open. Once opened, for-await destroys the
+    // stream if the body is destroyed partway through.
     const body = Readable.from(
       (async function* () {
         yield prefix;
-        // for-await closes the archive stream if the body is destroyed early
-        for await (const chunk of archive) {
+        for await (const chunk of openArchive()) {
           yield chunk;
         }
         yield suffix;

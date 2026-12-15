@@ -1114,7 +1114,6 @@ describe("uploadBundleWithMetadata", () => {
     );
 
     expect(data).toEqual(bundleResponse);
-    expect(openArchive).toHaveBeenCalledTimes(2);
     const call = mockRequest.mock.calls[0][0];
     expect(call.url).toBe(`/__api__/v1/content/${contentId}/bundles`);
     expect(call.method).toBe("POST");
@@ -1123,13 +1122,51 @@ describe("uploadBundleWithMetadata", () => {
     const contentType: string = call.headers["Content-Type"];
     expect(contentType).toMatch(/^multipart\/form-data; boundary=[0-9a-f]+$/);
 
+    // Hashed once up front; opened again only when the body is read.
+    expect(openArchive).toHaveBeenCalledTimes(1);
     const body = await readAll(call.data);
+    expect(openArchive).toHaveBeenCalledTimes(2);
     expect(call.headers["Content-Length"]).toBe(body.length);
     expect(call.headers["X-Content-Checksum"]).toBe(
       crypto.createHash("md5").update(body).digest("base64"),
     );
     expect(body.includes(archiveBytes)).toBe(true);
     expect(body.toString()).toContain(JSON.stringify(metadata));
+  });
+
+  it("leaves no archive stream open when the request fails before sending", async () => {
+    mockRequest.mockRejectedValue(new Error("signing failed"));
+    const opened: Readable[] = [];
+    const openArchive = () => {
+      const s = Readable.from([Buffer.from([1, 2, 3])]);
+      opened.push(s);
+      return s;
+    };
+    const client = createClient();
+    await expect(
+      client.uploadBundleWithMetadata(contentId, openArchive, 3, {
+        source: "git",
+      }),
+    ).rejects.toThrow("signing failed");
+    // Only the checksum pass opened the archive, and it read it to the end.
+    expect(opened).toHaveLength(1);
+    expect(opened[0]!.destroyed).toBe(true);
+  });
+
+  it("stops hashing when the signal is aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const client = createClient();
+    await expect(
+      client.uploadBundleWithMetadata(
+        contentId,
+        () => Readable.from([Buffer.from([1]), Buffer.from([2])]),
+        2,
+        { source: "git" },
+        controller.signal,
+      ),
+    ).rejects.toThrow();
+    expect(mockRequest).not.toHaveBeenCalled();
   });
 
   it("throws on non-2xx", async () => {
