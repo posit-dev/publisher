@@ -1096,20 +1096,23 @@ describe("multipartBundleEnvelope", () => {
 
 describe("uploadBundleWithMetadata", () => {
   const contentId = ContentID("content-123");
+  const archiveBytes = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x01]);
+  const archiveChecksum = crypto
+    .createHash("md5")
+    .update(archiveBytes)
+    .digest("base64");
 
-  it("streams a multipart body with matching length and checksum", async () => {
+  it("streams a multipart body around the archive", async () => {
     const bundleResponse = { id: "bundle-42", content_guid: contentId };
     mockRequest.mockResolvedValue(jsonResponse(bundleResponse));
-
-    const archiveBytes = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x01]);
-    const openArchive = vi.fn(() => Readable.from([archiveBytes]));
     const metadata = { source: "git", source_branch: "main" };
 
     const client = createClient();
     const { data } = await client.uploadBundleWithMetadata(
       contentId,
-      openArchive,
+      Readable.from([archiveBytes]),
       archiveBytes.length,
+      archiveChecksum,
       metadata,
     );
 
@@ -1118,55 +1121,29 @@ describe("uploadBundleWithMetadata", () => {
     expect(call.url).toBe(`/__api__/v1/content/${contentId}/bundles`);
     expect(call.method).toBe("POST");
     expect(call.maxRedirects).toBe(0);
+    expect(call.data).toBeInstanceOf(Readable);
 
     const contentType: string = call.headers["Content-Type"];
     expect(contentType).toMatch(/^multipart\/form-data; boundary=[0-9a-f]+$/);
 
-    // Hashed once up front; opened again only when the body is read.
-    expect(openArchive).toHaveBeenCalledTimes(1);
     const body = await readAll(call.data);
-    expect(openArchive).toHaveBeenCalledTimes(2);
     expect(call.headers["Content-Length"]).toBe(body.length);
-    expect(call.headers["X-Content-Checksum"]).toBe(
-      crypto.createHash("md5").update(body).digest("base64"),
-    );
     expect(body.includes(archiveBytes)).toBe(true);
     expect(body.toString()).toContain(JSON.stringify(metadata));
   });
 
-  it("leaves no archive stream open when the request fails before sending", async () => {
-    mockRequest.mockRejectedValue(new Error("signing failed"));
-    const opened: Readable[] = [];
-    const openArchive = () => {
-      const s = Readable.from([Buffer.from([1, 2, 3])]);
-      opened.push(s);
-      return s;
-    };
+  it("sends the archive's checksum, not the multipart body's", async () => {
+    mockRequest.mockResolvedValue(jsonResponse({ id: "b" }));
     const client = createClient();
-    await expect(
-      client.uploadBundleWithMetadata(contentId, openArchive, 3, {
-        source: "git",
-      }),
-    ).rejects.toThrow("signing failed");
-    // Only the checksum pass opened the archive, and it read it to the end.
-    expect(opened).toHaveLength(1);
-    expect(opened[0]!.destroyed).toBe(true);
-  });
-
-  it("stops hashing when the signal is aborted", async () => {
-    const controller = new AbortController();
-    controller.abort();
-    const client = createClient();
-    await expect(
-      client.uploadBundleWithMetadata(
-        contentId,
-        () => Readable.from([Buffer.from([1]), Buffer.from([2])]),
-        2,
-        { source: "git" },
-        controller.signal,
-      ),
-    ).rejects.toThrow();
-    expect(mockRequest).not.toHaveBeenCalled();
+    await client.uploadBundleWithMetadata(
+      contentId,
+      Readable.from([archiveBytes]),
+      archiveBytes.length,
+      archiveChecksum,
+      { source: "git" },
+    );
+    const call = mockRequest.mock.calls[0][0];
+    expect(call.headers["X-Content-Checksum"]).toBe(archiveChecksum);
   });
 
   it("throws on non-2xx", async () => {
@@ -1175,8 +1152,9 @@ describe("uploadBundleWithMetadata", () => {
     await expect(
       client.uploadBundleWithMetadata(
         contentId,
-        () => Readable.from([Buffer.from([1])]),
-        1,
+        Readable.from([archiveBytes]),
+        archiveBytes.length,
+        archiveChecksum,
         { source: "git" },
       ),
     ).rejects.toThrow();

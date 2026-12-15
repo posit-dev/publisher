@@ -137,6 +137,7 @@ vi.mock("../bundler/bundler", () => ({
       },
       fileCount: 1,
       totalSize: 100,
+      sourceFiles: ["app.py"],
     };
   }),
 }));
@@ -569,13 +570,15 @@ describe("connectPublish", () => {
       const bundle = await firstBundleResult();
       expect(detectGitMetadata).toHaveBeenCalledWith(
         "/projects/myapp",
+        ["app.py"],
         undefined,
       );
       expect(opts.api.uploadBundle).not.toHaveBeenCalled();
       expect(opts.api.uploadBundleWithMetadata).toHaveBeenCalledWith(
         expect.anything(),
-        expect.any(Function),
+        expect.anything(),
         bundle.bundleSize,
+        bundle.bundleChecksum,
         GIT_METADATA,
         undefined,
       );
@@ -599,11 +602,13 @@ describe("connectPublish", () => {
       await expect(connectPublish(opts)).rejects.toThrow(CanceledError);
       expect(detectGitMetadata).toHaveBeenCalledWith(
         "/projects/myapp",
+        ["app.py"],
         controller.signal,
       );
       expect(opts.api.uploadBundle).not.toHaveBeenCalled();
       expect(opts.api.uploadBundleWithMetadata).not.toHaveBeenCalled();
-      expect(progressSteps(vi.mocked(opts.onProgress))).not.toContainEqual({
+      // Detection is shown as part of the upload step.
+      expect(progressSteps(vi.mocked(opts.onProgress))).toContainEqual({
         step: "uploadBundle",
         status: "start",
       });

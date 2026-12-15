@@ -532,38 +532,29 @@ export class ConnectAPI {
    * version.
    *
    * The request body is `multipart/form-data` with an `archive` file part
-   * followed by a `metadata` part holding a JSON object of strings. The body
-   * is streamed: `openArchive` is called twice, once to compute the MD5 of
-   * the full multipart body (needed for token-auth request signing) and
-   * once, when the request body is read, to stream it to the server. This
-   * method closes every stream it opens.
+   * followed by a `metadata` part holding a JSON object of strings, streamed
+   * around `archive` without buffering it. For a multipart upload, Connect
+   * checks X-Content-Checksum against the archive part alone, so `checksum`
+   * is the base64 MD5 of the archive, as for `uploadBundle`; token-auth
+   * signing covers that header value. The caller owns `archive` and closes it
+   * if the request fails before the body is read; see `uploadBundle` for
+   * `maxRedirects`.
    */
   async uploadBundleWithMetadata(
     contentId: ContentID,
-    openArchive: () => Readable,
+    archive: Readable,
     archiveSize: number,
+    checksum: string,
     metadata: Record<string, string>,
     signal?: AbortSignal,
   ): Promise<AxiosResponse<BundleDTO>> {
     const { prefix, suffix, contentType } = multipartBundleEnvelope(metadata);
 
-    const hash = crypto.createHash("md5");
-    hash.update(prefix);
-    for await (const chunk of openArchive()) {
-      signal?.throwIfAborted();
-      hash.update(chunk);
-    }
-    hash.update(suffix);
-    const checksum = hash.digest("base64");
-
-    // The archive is opened lazily, only once the body is being read, so a
-    // request that fails before sending (e.g. an interceptor error or an
-    // early abort) leaves no stream open. Once opened, for-await destroys the
-    // stream if the body is destroyed partway through.
+    // for-await destroys `archive` if the body is destroyed partway through.
     const body = Readable.from(
       (async function* () {
         yield prefix;
-        for await (const chunk of openArchive()) {
+        for await (const chunk of archive) {
           yield chunk;
         }
         yield suffix;

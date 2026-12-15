@@ -1,5 +1,6 @@
 // Copyright (C) 2026 by Posit Software, PBC.
 
+import crypto from "node:crypto";
 import { describe, it, expect } from "vitest";
 import { Method } from "../client";
 import { setupContractTest, TEST_CONTENT_ID, TEST_BUNDLE_ID } from "../helpers";
@@ -61,6 +62,15 @@ describe("UploadBundleWithMetadata", () => {
       );
       expect(Number(req.headers["content-length"])).toBe(
         Buffer.byteLength(req.body ?? "", "utf-8"),
+      );
+    });
+
+    it("sends the MD5 of the archive alone as X-Content-Checksum", async () => {
+      // For multipart uploads, Connect checks this header against the archive
+      // part, not the whole request body.
+      const { req } = await upload();
+      expect(req.headers["x-content-checksum"]).toBe(
+        crypto.createHash("md5").update(bundleData).digest("base64"),
       );
     });
 

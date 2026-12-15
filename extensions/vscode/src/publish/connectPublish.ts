@@ -12,7 +12,7 @@ import {
   TaskID,
   isCertificateError,
 } from "@posit-dev/connect-api";
-import type { AllSettings, BundleDTO } from "@posit-dev/connect-api";
+import type { AllSettings } from "@posit-dev/connect-api";
 
 import {
   ContentType,
@@ -518,6 +518,7 @@ export async function connectPublish({
       bundleSize,
       bundleChecksum,
       manifest: finalManifest,
+      sourceFiles,
     } = await buildBundleArchive(
       projectDir,
       config,
@@ -592,13 +593,12 @@ export async function connectPublish({
     // Step 5: Upload bundle. The bundle is streamed from its temp file so it
     // never has to be held in memory. The temp directory is removed in the
     // finally block below, regardless of how publishing ends.
-    const gitMetadata = serverSupportsBundleMetadata(settings.general.version)
-      ? await detectGitMetadata(projectDir, signal)
-      : undefined;
-    await throwIfCanceled();
-
     lastStep = "uploadBundle";
     onProgress({ step: "uploadBundle", status: "start" });
+    const gitMetadata = serverSupportsBundleMetadata(settings.general.version)
+      ? await detectGitMetadata(projectDir, sourceFiles, signal)
+      : undefined;
+    await throwIfCanceled();
     if (gitMetadata) {
       onProgress({
         step: "uploadBundle",
@@ -612,29 +612,23 @@ export async function connectPublish({
       status: "log",
       message: "Uploading files",
     });
-    let bundleDTO: BundleDTO;
-    if (gitMetadata) {
-      ({ data: bundleDTO } = await api.uploadBundleWithMetadata(
-        ContentID(contentId),
-        () => {
-          // Track the latest stream so the finally block can close it.
-          bundleReadStream = fs.createReadStream(bundlePath);
-          return bundleReadStream;
-        },
-        bundleSize,
-        gitMetadata,
-        signal,
-      ));
-    } else {
-      bundleReadStream = fs.createReadStream(bundlePath);
-      ({ data: bundleDTO } = await api.uploadBundle(
-        ContentID(contentId),
-        bundleReadStream,
-        bundleSize,
-        bundleChecksum,
-        signal,
-      ));
-    }
+    bundleReadStream = fs.createReadStream(bundlePath);
+    const { data: bundleDTO } = gitMetadata
+      ? await api.uploadBundleWithMetadata(
+          ContentID(contentId),
+          bundleReadStream,
+          bundleSize,
+          bundleChecksum,
+          gitMetadata,
+          signal,
+        )
+      : await api.uploadBundle(
+          ContentID(contentId),
+          bundleReadStream,
+          bundleSize,
+          bundleChecksum,
+          signal,
+        );
     const bundleId = BundleID(bundleDTO.id);
     record.bundleId = bundleDTO.id;
     record.bundleUrl = getBundleUrl(serverUrl, contentId, bundleDTO.id);

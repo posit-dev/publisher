@@ -61,11 +61,15 @@ export async function createBundle(
 
   onProgress?.({ kind: "sourceDir", sourceDir: baseDir });
 
-  return createArchive(
+  const archive = await createArchive(
     files,
     manifest,
     onProgress,
     options.syntheticFiles,
     options.signal,
   );
+  const sourceFiles = files
+    .filter((f) => !f.isDirectory)
+    .map((f) => f.relativePath);
+  return { ...archive, sourceFiles };
 }

@@ -403,6 +403,17 @@ export async function buildBundleArchive(
       signal,
     });
 
+    if (stagedLockfile && lockfilePath) {
+      // Report the lockfile the staged copy was made from, so callers see
+      // which project file the bundle's renv.lock came from.
+      const toRelative = (p: string) =>
+        path.relative(projectDir, p).split(path.sep).join("/");
+      const staged = toRelative(stagedLockfile);
+      const original = toRelative(lockfilePath);
+      result.sourceFiles = result.sourceFiles.map((f) =>
+        f === staged ? original : f,
+      );
+    }
     return result;
   } finally {
     if (stagedLockfile) {
