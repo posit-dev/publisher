@@ -422,7 +422,8 @@ export async function buildBundleArchive(
 
     if (stagedLockfile && lockfilePath) {
       // Report the lockfile the staged copy was made from, so callers see
-      // which project file the bundle's renv.lock came from.
+      // which project file the bundle's renv.lock came from. Its path starts
+      // with `../` when the lockfile is outside the project directory.
       const toRelative = (p: string) =>
         path.relative(projectDir, p).split(path.sep).join("/");
       const staged = toRelative(stagedLockfile);

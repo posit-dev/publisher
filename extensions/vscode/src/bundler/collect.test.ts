@@ -4,7 +4,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { collectFiles } from "./collect";
+import { bundledFileMatcher, collectFiles } from "./collect";
 
 let tmpDir: string;
 
@@ -583,5 +583,35 @@ describe("collectFiles cancellation", () => {
       .map((e) => e.relativePath)
       .sort();
     expect(files).toEqual(["app.py", "subdir/helper.py"]);
+  });
+});
+
+describe("bundledFileMatcher", () => {
+  it("agrees with collectFiles on files that are on disk", async () => {
+    const files = [
+      "app.py",
+      "notes.md",
+      "data dir/input.csv",
+      "data dir/skip/drop.csv",
+      "__pycache__/app.cpython-311.pyc",
+      "manifest.json",
+    ];
+    files.forEach((file) => makeFile(file));
+    const patterns = ["*.py", "/data dir/", "!/data dir/skip/"];
+
+    const collected = (await collectFiles(tmpDir, patterns))
+      .filter((entry) => !entry.isDirectory)
+      .map((entry) => entry.relativePath);
+    const isBundled = bundledFileMatcher(patterns);
+
+    expect(files.filter(isBundled).sort()).toEqual(collected.sort());
+    expect(collected.sort()).toEqual(["app.py", "data dir/input.csv"]);
+  });
+
+  it("includes every file but the standard exclusions without patterns", () => {
+    const isBundled = bundledFileMatcher([]);
+    expect(isBundled("sub dir/helper.py")).toBe(true);
+    expect(isBundled(".git/config")).toBe(false);
+    expect(isBundled("node_modules/pkg/index.js")).toBe(false);
   });
 });

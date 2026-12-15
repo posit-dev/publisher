@@ -39,6 +39,33 @@ Deployment files. Keeping them in sync with the content on Posit Connect ensures
 that collaborators have the most up-to-date details to continue where others
 left off.
 
+### Source details on Posit Connect
+
+When you deploy from a git repository to Posit Connect 2025.12.0 or later,
+Posit Publisher sends these details with the bundle, so Connect can show which
+source a deployment came from:
+
+- The repository URL, from the `origin` remote, or from the only remote if
+  there is just one. Any credentials in the URL are removed, and SSH addresses
+  are converted to the matching `https` web address.
+- The branch, or for a detached `HEAD`, a tag pointing at the commit.
+- The commit, and the first line of its message.
+
+The commit has a `-dirty` suffix when the bundle may not match it:
+
+- a file in the bundle, including a file in a submodule, has uncommitted
+  changes, or is untracked or ignored by git
+- the file a generated `requirements.txt` was made from (`pylock.toml`,
+  `uv.lock`, or `pyproject.toml`) has uncommitted changes
+- a committed file that the configuration's `files` would include has been
+  deleted
+
+Changes to files left out of the bundle, and to Posit Publisher's own files in
+`.posit/`, don't count. If `git` isn't installed or the project isn't in a
+repository, the deployment proceeds without these details. Posit Publisher
+runs the `git` set in VS Code's `git.path` setting, if any, or else the `git`
+on your `PATH`.
+
 ## Without source control
 
 Include the Deployment and Configuration files in your deployment and others can

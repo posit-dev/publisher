@@ -138,9 +138,8 @@ export type BundleResult = {
   /**
    * Paths of the files read from the project directory into the bundle,
    * relative to the project root with forward slashes. Synthetic files and
-   * the generated manifest.json are not included. `buildBundleArchive`
-   * reports a staged R lockfile by its original path, which starts with
-   * `../` when the lockfile is outside the project directory.
+   * the generated manifest.json are not included. A path outside the
+   * project directory starts with `../`.
    */
   sourceFiles: string[];
 };

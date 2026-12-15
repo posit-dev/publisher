@@ -585,7 +585,7 @@ describe("connectPublish", () => {
         expect(detectGitMetadata).toHaveBeenCalledWith(
           "/projects/myapp",
           ["app.py", "uv.lock"],
-          undefined,
+          expect.objectContaining({ signal: undefined }),
         );
       } finally {
         vi.mocked(fileExistsAt).mockResolvedValue(true);
@@ -595,15 +595,22 @@ describe("connectPublish", () => {
     test("uploads git metadata to Connect 2025.12.0+", async () => {
       const { detectGitMetadata } = await import("./gitMetadata");
       vi.mocked(detectGitMetadata).mockResolvedValueOnce(GIT_METADATA);
-      const opts = optsWithServerVersion("2025.12.0");
+      const opts = optsWithServerVersion("2025.12.0", {
+        gitPath: "/usr/local/bin/git",
+      });
       await connectPublish(opts);
 
       const bundle = await firstBundleResult();
       expect(detectGitMetadata).toHaveBeenCalledWith(
         "/projects/myapp",
         ["app.py"],
-        undefined,
+        expect.objectContaining({ gitPath: "/usr/local/bin/git" }),
       );
+      const isBundledPath =
+        vi.mocked(detectGitMetadata).mock.calls[0]?.[2]?.isBundledPath;
+      // Deletions are judged by the configuration's `files`.
+      expect(isBundledPath?.("app.py")).toBe(true);
+      expect(isBundledPath?.("notes.md")).toBe(false);
       expect(opts.api.uploadBundle).not.toHaveBeenCalled();
       expect(opts.api.uploadBundleWithMetadata).toHaveBeenCalledWith(
         expect.anything(),
@@ -634,7 +641,7 @@ describe("connectPublish", () => {
       expect(detectGitMetadata).toHaveBeenCalledWith(
         "/projects/myapp",
         ["app.py"],
-        controller.signal,
+        expect.objectContaining({ signal: controller.signal }),
       );
       expect(opts.api.uploadBundle).not.toHaveBeenCalled();
       expect(opts.api.uploadBundleWithMetadata).not.toHaveBeenCalled();

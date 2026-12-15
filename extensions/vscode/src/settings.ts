@@ -1,5 +1,7 @@
 // Copyright (C) 2026 by Posit Software, PBC.
 
+import * as fs from "fs";
+
 import { workspace } from "vscode";
 
 // Settings lookups shared by modules that can't import extension.ts (which
@@ -11,5 +13,23 @@ export function verifyCertificates(): boolean {
     workspace
       .getConfiguration("positPublisher")
       .get<boolean>("verifyCertificates") ?? true
+  );
+}
+
+/**
+ * The git executable named by the VS Code git extension's `git.path`
+ * setting (a path, or a list of paths tried in order): the first that
+ * exists, or undefined when none is set or found.
+ */
+export function configuredGitPath(): string | undefined {
+  const setting = workspace
+    .getConfiguration("git")
+    .get<string | string[] | null>("path");
+  const candidates = Array.isArray(setting) ? setting : [setting];
+  return candidates.find(
+    (candidate): candidate is string =>
+      typeof candidate === "string" &&
+      candidate !== "" &&
+      fs.existsSync(candidate),
   );
 }
