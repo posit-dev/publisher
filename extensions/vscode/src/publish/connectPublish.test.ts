@@ -29,7 +29,7 @@ import type {
 } from "@posit-dev/connect-api";
 import { AxiosError, AxiosHeaders } from "axios";
 import { SessionExpiredError } from "@posit-dev/connect-api";
-import { generateRequirements } from "../interpreters/pythonDependencySources";
+import { generateRequirementsWithSource } from "../interpreters/pythonDependencySources";
 
 // The bundler mock backs each bundle with a real temp dir. rm is mocked, so
 // connectPublish never actually deletes it — the afterEach sweep below is the
@@ -196,7 +196,7 @@ vi.mock("../utils/fsUtils", async () => {
 
 // Mock dependency source generation (pylock.toml / uv.lock / pyproject.toml fallback)
 vi.mock("../interpreters/pythonDependencySources", () => ({
-  generateRequirements: vi.fn(() => Promise.resolve(null)),
+  generateRequirementsWithSource: vi.fn(() => Promise.resolve(null)),
 }));
 
 // Mock TOML stringify — pass through to allow content inspection
@@ -553,13 +553,44 @@ describe("connectPublish", () => {
       source_commit: "abc123",
     };
 
-    function optsWithServerVersion(version: string | undefined) {
+    function optsWithServerVersion(
+      version: string | undefined,
+      overrides: Parameters<typeof makeOptions>[0] = {},
+    ) {
       const api = makeMockApi();
       const settings = makeSettings();
       settings.general.version = version;
       vi.mocked(api.getSettings).mockResolvedValue(settings);
-      return makeOptions({ api });
+      return makeOptions({ ...overrides, api });
     }
+
+    test("checks the file a generated requirements.txt was made from", async () => {
+      const { detectGitMetadata } = await import("./gitMetadata");
+      const { fileExistsAt } = await import("../utils/fsUtils");
+      vi.mocked(fileExistsAt).mockResolvedValue(false);
+      try {
+        vi.mocked(generateRequirementsWithSource).mockResolvedValueOnce({
+          requirements: ["flask==3.0.2"],
+          sourceFile: "uv.lock",
+        });
+        const config = makeConfig({
+          files: ["app.py", "requirements.txt"],
+          python: {
+            version: "3.11.0",
+            packageFile: "requirements.txt",
+            packageManager: "pip",
+          },
+        });
+        await connectPublish(optsWithServerVersion("2025.12.0", { config }));
+        expect(detectGitMetadata).toHaveBeenCalledWith(
+          "/projects/myapp",
+          ["app.py", "uv.lock"],
+          undefined,
+        );
+      } finally {
+        vi.mocked(fileExistsAt).mockResolvedValue(true);
+      }
+    });
 
     test("uploads git metadata to Connect 2025.12.0+", async () => {
       const { detectGitMetadata } = await import("./gitMetadata");
@@ -2506,10 +2537,10 @@ describe("connectPublish — generated requirements from lockfiles", () => {
   });
 
   test("succeeds when requirements file missing but lockfile generation works", async () => {
-    vi.mocked(generateRequirements).mockResolvedValueOnce([
-      "flask==3.0.2",
-      "urllib3==2.1.0",
-    ]);
+    vi.mocked(generateRequirementsWithSource).mockResolvedValueOnce({
+      requirements: ["flask==3.0.2", "urllib3==2.1.0"],
+      sourceFile: "uv.lock",
+    });
 
     const config = makeConfig({
       files: ["app.py", "requirements.txt"],
@@ -2525,7 +2556,7 @@ describe("connectPublish — generated requirements from lockfiles", () => {
   });
 
   test("still rejects when requirements file missing and no lockfile source", async () => {
-    vi.mocked(generateRequirements).mockResolvedValueOnce(null);
+    vi.mocked(generateRequirementsWithSource).mockResolvedValueOnce(null);
 
     const config = makeConfig({
       python: {
@@ -2542,10 +2573,10 @@ describe("connectPublish — generated requirements from lockfiles", () => {
   });
 
   test("uses generated requirements for deployment record", async () => {
-    vi.mocked(generateRequirements).mockResolvedValueOnce([
-      "flask==3.0.2",
-      "urllib3==2.1.0",
-    ]);
+    vi.mocked(generateRequirementsWithSource).mockResolvedValueOnce({
+      requirements: ["flask==3.0.2", "urllib3==2.1.0"],
+      sourceFile: "uv.lock",
+    });
 
     const config = makeConfig({
       files: ["app.py", "requirements.txt"],
@@ -2568,7 +2599,10 @@ describe("connectPublish — generated requirements from lockfiles", () => {
   });
 
   test("passes synthetic files to bundler when generating", async () => {
-    vi.mocked(generateRequirements).mockResolvedValueOnce(["flask==3.0.2"]);
+    vi.mocked(generateRequirementsWithSource).mockResolvedValueOnce({
+      requirements: ["flask==3.0.2"],
+      sourceFile: "uv.lock",
+    });
 
     const config = makeConfig({
       files: ["app.py", "requirements.txt"],
@@ -2591,7 +2625,10 @@ describe("connectPublish — generated requirements from lockfiles", () => {
   });
 
   test("patches manifest package_file when generating from lockfiles", async () => {
-    vi.mocked(generateRequirements).mockResolvedValueOnce(["flask==3.0.2"]);
+    vi.mocked(generateRequirementsWithSource).mockResolvedValueOnce({
+      requirements: ["flask==3.0.2"],
+      sourceFile: "uv.lock",
+    });
 
     // When no requirements.txt exists, the interpreter sets packageFile to "".
     // The manifest is built before preflight, so it initially gets package_file: "".
@@ -2630,7 +2667,7 @@ describe("connectPublish — generated requirements from lockfiles", () => {
     const opts = makeOptions({ config });
 
     await connectPublish(opts);
-    expect(generateRequirements).not.toHaveBeenCalled();
+    expect(generateRequirementsWithSource).not.toHaveBeenCalled();
   });
 
   test("does not fall back for non-default package files", async () => {
@@ -2646,7 +2683,7 @@ describe("connectPublish — generated requirements from lockfiles", () => {
     await expect(connectPublish(opts)).rejects.toThrow(
       "Missing dependency file requirements-dev.txt",
     );
-    expect(generateRequirements).not.toHaveBeenCalled();
+    expect(generateRequirementsWithSource).not.toHaveBeenCalled();
   });
 });
 

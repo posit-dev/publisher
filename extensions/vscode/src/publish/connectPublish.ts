@@ -50,7 +50,10 @@ import {
 import { forceProductTypeCompliance } from "../toml/configCompliance";
 import { DEFAULT_PYTHON_PACKAGE_FILE } from "../constants";
 import { fileExistsAt } from "../utils/fsUtils";
-import { generateRequirements } from "../interpreters/pythonDependencySources";
+import {
+  GeneratedRequirements,
+  generateRequirementsWithSource,
+} from "../interpreters/pythonDependencySources";
 import { logger } from "../logging";
 import type { ErrorCode } from "../utils/errorTypes";
 import type { ServerType } from "../api/types/contentRecords";
@@ -263,7 +266,7 @@ export async function connectPublish({
       throw new Error("The description cannot be longer than 4096 characters.");
     }
 
-    let generatedRequirements: string[] | undefined;
+    let generatedRequirements: GeneratedRequirements | undefined;
 
     if (config.python) {
       const packageFile =
@@ -289,7 +292,7 @@ export async function connectPublish({
         // No default requirements file on disk — try generating from lockfiles.
         // Only fall back for the default file name; non-default files are
         // explicitly configured and should not be silently substituted.
-        const generated = await generateRequirements(projectDir);
+        const generated = await generateRequirementsWithSource(projectDir);
         if (generated !== null) {
           generatedRequirements = generated;
           // The manifest was built before preflight, so its package_file
@@ -514,7 +517,7 @@ export async function connectPublish({
       syntheticFiles = new Map<string, Buffer>();
       syntheticFiles.set(
         packageFile,
-        Buffer.from(generatedRequirements.join("\n") + "\n"),
+        Buffer.from(generatedRequirements.requirements.join("\n") + "\n"),
       );
     }
 
@@ -569,7 +572,7 @@ export async function connectPublish({
 
     // Record dependencies in the deployment record
     if (generatedRequirements) {
-      record.requirements = generatedRequirements;
+      record.requirements = generatedRequirements.requirements;
     } else {
       const pythonReqs = await readPythonRequirements(
         projectDir,
@@ -601,7 +604,14 @@ export async function connectPublish({
     lastStep = "uploadBundle";
     onProgress({ step: "uploadBundle", status: "start" });
     const gitMetadata = serverSupportsBundleMetadata(settings.general.version)
-      ? await detectGitMetadata(projectDir, sourceFiles, signal)
+      ? await detectGitMetadata(
+          projectDir,
+          // A generated requirements.txt reflects the file it was made from.
+          generatedRequirements
+            ? [...sourceFiles, generatedRequirements.sourceFile]
+            : sourceFiles,
+          signal,
+        )
       : undefined;
     await throwIfCanceled();
     if (gitMetadata) {
