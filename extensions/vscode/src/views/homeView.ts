@@ -153,7 +153,7 @@ import { PublisherState } from "src/state";
 import { throttleWithLastPending } from "src/utils/throttle";
 import { showAssociateGUID } from "src/actions/showAssociateGUID";
 import { extensionSettings } from "src/extension";
-import { configuredGitPath } from "src/settings";
+import { gitSearchForProject } from "src/utils/gitExtension";
 import { logger } from "src/logging";
 import { openFileInEditor } from "src/commands";
 import {
@@ -622,7 +622,7 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
               existingCreatedAt,
               secrets,
               rPath: r?.rPath,
-              gitPath: configuredGitPath(),
+              git: gitSearchForProject(absProjectDir),
               positronR: positron.r,
               clientVersion,
               onProgress,

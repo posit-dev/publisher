@@ -61,10 +61,16 @@ The commit has a `-dirty` suffix when the bundle may not match it:
   deleted
 
 Changes to files left out of the bundle, and to Posit Publisher's own files in
-`.posit/`, don't count. If `git` isn't installed or the project isn't in a
-repository, the deployment proceeds without these details. Posit Publisher
-runs the `git` set in VS Code's `git.path` setting, if any, or else the `git`
-on your `PATH`.
+`.posit/`, don't count.
+
+Posit Publisher uses the repository that the editor's Source Control view has
+open for the project, and the same `git` executable. Without one, it looks for
+a repository in the workspace folder that holds the project, but not in the
+folders above it unless the `git.openRepositoryInParentFolders` setting is
+`always`. It then runs the `git` set in the `git.path` setting, if any, or
+else the `git` on your `PATH`. If `git` isn't installed, no repository is
+found, or the project is outside the workspace, the deployment proceeds
+without these details.
 
 ## Without source control
 

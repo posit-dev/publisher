@@ -35,9 +35,19 @@ export type DetectGitMetadataOptions = {
    * file in the project directory marks the commit dirty.
    */
   isBundledPath?: (relativePath: string) => boolean;
+  signal?: AbortSignal;
+} & GitSearch;
+
+/** Which git to run, and how far up from the project to look for a repository. */
+export type GitSearch = {
   /** The git executable; defaults to `git` on the PATH. */
   gitPath?: string;
-  signal?: AbortSignal;
+  /**
+   * Use a repository rooted at this directory or below it, never one above
+   * it. Without it, git looks in every parent directory, and may find, for
+   * example, a dotfiles repository in the home directory.
+   */
+  searchRoot?: string;
 };
 
 /**
@@ -47,9 +57,16 @@ export type DetectGitMetadataOptions = {
  */
 function gitRunner(
   cwd: string,
-  gitPath: string,
+  { gitPath = "git", searchRoot }: GitSearch,
   signal: AbortSignal | undefined,
 ): Git {
+  // git won't move up into a ceiling directory, so the parent of the
+  // search root stops it at the search root.
+  const ceiling = searchRoot ? path.dirname(searchRoot) : undefined;
+  const env =
+    ceiling && ceiling !== searchRoot
+      ? { ...process.env, GIT_CEILING_DIRECTORIES: ceiling }
+      : undefined;
   const deadline = AbortSignal.timeout(GIT_TIME_LIMIT_MS);
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
   let reportedDeadline = false;
@@ -62,6 +79,7 @@ function gitRunner(
         ["--no-optional-locks", ...args],
         {
           cwd,
+          env,
           maxBuffer: GIT_MAX_BUFFER,
           windowsHide: true,
           signal: combined,
@@ -99,7 +117,8 @@ function gitRunner(
 /**
  * Detects git metadata for the project at `projectDir`, which may be a
  * subdirectory of a repository. Returns undefined when git is unavailable,
- * the directory is not in a repository, or nothing useful could be read.
+ * the directory is not in a repository rooted at or below `searchRoot`, or
+ * nothing useful could be read.
  *
  * `bundledFiles` lists the project files that went into the bundle, relative
  * to `projectDir` with forward slashes. The commit gets a `-dirty` suffix when the
@@ -110,7 +129,7 @@ export async function detectGitMetadata(
   bundledFiles: readonly string[],
   options: DetectGitMetadataOptions = {},
 ): Promise<GitMetadata | undefined> {
-  const git = gitRunner(projectDir, options.gitPath ?? "git", options.signal);
+  const git = gitRunner(projectDir, options, options.signal);
   const gitLine: Git = async (args) => (await git(args))?.trim();
 
   if ((await git(["rev-parse", "--git-dir"])) === undefined) {
