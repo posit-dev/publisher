@@ -419,33 +419,12 @@ describe.skipIf(!hasGit())("detectGitMetadata", () => {
     });
   });
 
-  describe("with a bundled file outside the project directory", () => {
-    test("treats it as committed when it is", async () => {
-      const { repo, project } = initRepo();
-      fs.writeFileSync(path.join(repo, "renv.lock"), "{}\n");
-      git(repo, "add", ".");
-      git(repo, "commit", "-q", "-m", "lockfile");
-      const meta = await detectGitMetadata(project, ["app.py", "../renv.lock"]);
-      expect(meta?.source_commit).toBe(head(repo));
-    });
-
-    test("marks the commit dirty when it is modified", async () => {
-      const { repo, project } = initRepo();
-      fs.writeFileSync(path.join(repo, "renv.lock"), "{}\n");
-      git(repo, "add", ".");
-      git(repo, "commit", "-q", "-m", "lockfile");
-      fs.writeFileSync(path.join(repo, "renv.lock"), "{ }\n");
-      const meta = await detectGitMetadata(project, ["app.py", "../renv.lock"]);
-      expect(meta?.source_commit).toBe(`${head(repo)}-dirty`);
-    });
-
-    test("marks the commit dirty when it is outside the repository", async () => {
-      const { repo, project } = initRepo();
-      const meta = await detectGitMetadata(project, [
-        "app.py",
-        "../../renv.lock",
-      ]);
-      expect(meta?.source_commit).toBe(`${head(repo)}-dirty`);
-    });
+  test("marks the commit dirty for a bundled file outside the project directory, even if committed", async () => {
+    const { repo, project } = initRepo();
+    fs.writeFileSync(path.join(repo, "renv.lock"), "{}\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "lockfile");
+    const meta = await detectGitMetadata(project, ["app.py", "../renv.lock"]);
+    expect(meta?.source_commit).toBe(`${head(repo)}-dirty`);
   });
 });

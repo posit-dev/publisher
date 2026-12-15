@@ -30,7 +30,11 @@ import {
 
 import { bundledFileMatcher } from "../bundler/collect";
 import { readPythonRequirements } from "./dependencies";
-import { detectGitMetadata, serverSupportsBundleMetadata } from "./gitMetadata";
+import {
+  GitMetadata,
+  detectGitMetadata,
+  serverSupportsBundleMetadata,
+} from "./gitMetadata";
 import {
   CanceledError,
   buildManifest,
@@ -604,27 +608,34 @@ export async function connectPublish({
     // finally block below, regardless of how publishing ends.
     lastStep = "uploadBundle";
     onProgress({ step: "uploadBundle", status: "start" });
-    const gitMetadata = serverSupportsBundleMetadata(settings.general.version)
-      ? await detectGitMetadata(
-          projectDir,
-          // A generated requirements.txt reflects the file it was made from.
-          generatedRequirements
-            ? [...sourceFiles, generatedRequirements.sourceFile]
-            : sourceFiles,
-          {
-            isBundledPath: bundledFileMatcher(filePatterns),
-            gitPath,
-            signal,
-          },
-        )
-      : undefined;
+    let gitMetadata: GitMetadata | undefined;
+    if (serverSupportsBundleMetadata(settings.general.version)) {
+      // Detection can take a few seconds in a large repository.
+      onProgress({
+        step: "uploadBundle",
+        status: "log",
+        message: "Reading source control metadata",
+      });
+      gitMetadata = await detectGitMetadata(
+        projectDir,
+        // A generated requirements.txt reflects the file it was made from.
+        generatedRequirements
+          ? [...sourceFiles, generatedRequirements.sourceFile]
+          : sourceFiles,
+        {
+          isBundledPath: bundledFileMatcher(filePatterns),
+          gitPath,
+          signal,
+        },
+      );
+    }
     await throwIfCanceled();
     if (gitMetadata) {
       onProgress({
         step: "uploadBundle",
         status: "log",
         message: "Including source control metadata",
-        data: { ...gitMetadata },
+        data: gitMetadata,
       });
     }
     onProgress({
@@ -967,8 +978,9 @@ function connectErrorText(data: unknown): string | undefined {
 
 /**
  * Whether a failed bundle upload with metadata could succeed without it:
- * a client error other than one about credentials, permission, or a missing
- * content item, which would fail the plain upload too.
+ * Connect rejecting the request as malformed or invalid. Other errors, such
+ * as a bad credential, a bundle that is too large, or rate limiting, would
+ * fail the plain upload too, after uploading the whole bundle again.
  */
 function isBundleMetadataRejection(
   err: unknown,
@@ -976,8 +988,7 @@ function isBundleMetadataRejection(
   if (!isAxiosError(err) || !err.response) {
     return false;
   }
-  const { status } = err.response;
-  return status >= 400 && status < 500 && ![401, 403, 404].includes(status);
+  return err.response.status === 400 || err.response.status === 422;
 }
 
 /** Builds the warning shown when the vanity URL step fails. */

@@ -625,28 +625,39 @@ describe("connectPublish", () => {
         .mock.calls.map(([e]) => e)
         .filter((e) => e.message === "Including source control metadata");
       expect(events).toHaveLength(1);
+      expect(events[0]?.data).toEqual(GIT_METADATA);
+      expect(
+        vi
+          .mocked(opts.onProgress)
+          .mock.calls.some(
+            ([e]) => e.message === "Reading source control metadata",
+          ),
+      ).toBe(true);
     });
 
-    test("retries without metadata when Connect rejects it", async () => {
-      const { detectGitMetadata } = await import("./gitMetadata");
-      vi.mocked(detectGitMetadata).mockResolvedValueOnce(GIT_METADATA);
-      const opts = optsWithServerVersion("2025.12.0");
-      vi.mocked(opts.api.uploadBundleWithMetadata).mockRejectedValueOnce(
-        axiosError(400, { error: "bad metadata" }),
-      );
-      await connectPublish(opts);
+    test.each([[400], [422]])(
+      "retries without metadata when Connect rejects it with a %i",
+      async (status) => {
+        const { detectGitMetadata } = await import("./gitMetadata");
+        vi.mocked(detectGitMetadata).mockResolvedValueOnce(GIT_METADATA);
+        const opts = optsWithServerVersion("2025.12.0");
+        vi.mocked(opts.api.uploadBundleWithMetadata).mockRejectedValueOnce(
+          axiosError(status, { error: "bad metadata" }),
+        );
+        await connectPublish(opts);
 
-      expect(opts.api.uploadBundleWithMetadata).toHaveBeenCalledOnce();
-      expect(opts.api.uploadBundle).toHaveBeenCalledOnce();
-      // The retry reads the bundle from a new stream.
-      const firstStream = vi.mocked(opts.api.uploadBundleWithMetadata).mock
-        .calls[0]?.[1];
-      const retryStream = vi.mocked(opts.api.uploadBundle).mock.calls[0]?.[1];
-      expect(retryStream).not.toBe(firstStream);
-      expect(firstStream?.destroyed).toBe(true);
-    });
+        expect(opts.api.uploadBundleWithMetadata).toHaveBeenCalledOnce();
+        expect(opts.api.uploadBundle).toHaveBeenCalledOnce();
+        // The retry reads the bundle from a new stream.
+        const firstStream = vi.mocked(opts.api.uploadBundleWithMetadata).mock
+          .calls[0]?.[1];
+        const retryStream = vi.mocked(opts.api.uploadBundle).mock.calls[0]?.[1];
+        expect(retryStream).not.toBe(firstStream);
+        expect(firstStream?.destroyed).toBe(true);
+      },
+    );
 
-    test.each([[401], [403], [404], [500]])(
+    test.each([[401], [403], [404], [409], [413], [429], [500]])(
       "doesn't retry without metadata after a %i",
       async (status) => {
         const { detectGitMetadata } = await import("./gitMetadata");
