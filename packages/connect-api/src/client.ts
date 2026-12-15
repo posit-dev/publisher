@@ -106,10 +106,12 @@ const knownAppModes = new Set([
  */
 export class ConnectAPI {
   private readonly client: AxiosInstance;
+  private readonly usesTokenAuth: boolean;
 
   constructor(options: ConnectAPIOptions) {
     const hasApiKey = !!options.apiKey;
     const hasToken = !!options.token && !!options.privateKey;
+    this.usesTokenAuth = hasToken;
     const hasSnowflake = !!options.snowflakeToken;
     const hasBearer = !!options.accessToken;
 
@@ -533,10 +535,10 @@ export class ConnectAPI {
    *
    * The request body is `multipart/form-data` with an `archive` file part
    * followed by a `metadata` part holding a JSON object of strings, streamed
-   * around `archive` without buffering it. For a multipart upload, Connect
-   * checks X-Content-Checksum against the archive part alone, so `checksum`
-   * is the base64 MD5 of the archive, as for `uploadBundle`; token-auth
-   * signing covers that header value. The caller owns `archive` and closes it
+   * around `archive` without buffering it. `checksum` is the base64 MD5 of
+   * the archive, as for `uploadBundle`. It is sent as X-Content-Checksum only
+   * with token auth, whose request signing needs it; otherwise the header is
+   * left out, as rsconnect-python does. The caller owns `archive` and closes it
    * if the request fails before the body is read; see `uploadBundle` for
    * `maxRedirects`.
    */
@@ -568,7 +570,7 @@ export class ConnectAPI {
         headers: {
           "Content-Type": contentType,
           "Content-Length": prefix.length + archiveSize + suffix.length,
-          "X-Content-Checksum": checksum,
+          ...(this.usesTokenAuth ? { "X-Content-Checksum": checksum } : {}),
         },
         maxRedirects: 0,
         signal,
