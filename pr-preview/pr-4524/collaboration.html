@@ -431,18 +431,12 @@ ul.task-list li input[type="checkbox"] {
 <h3 class="anchored" data-anchor-id="source-details-on-posit-connect">Source details on Posit Connect</h3>
 <p>When you deploy from a git repository to Posit Connect 2025.12.0 or later, Posit Publisher sends these details with the bundle, so Connect can show which source a deployment came from:</p>
 <ul>
-<li>The repository URL, from the <code>origin</code> remote, or from the only remote if there is just one. Any credentials in the URL are removed, and SSH addresses are converted to the matching <code>https</code> web address.</li>
-<li>The branch, or for a detached <code>HEAD</code>, a tag pointing at the commit.</li>
+<li>The repository URL, from the <code>origin</code> remote. Any credentials in the URL are removed, and SSH addresses are converted to the matching <code>https</code> web address.</li>
+<li>The branch.</li>
 <li>The commit, and the first line of its message.</li>
 </ul>
-<p>The commit has a <code>-dirty</code> suffix when the bundle may not match it:</p>
-<ul>
-<li>a file in the bundle, including a file in a submodule, has uncommitted changes, or is untracked or ignored by git</li>
-<li>the file a generated <code>requirements.txt</code> was made from (<code>pylock.toml</code>, <code>uv.lock</code>, or <code>pyproject.toml</code>) has uncommitted changes</li>
-<li>a committed file that the configuration’s <code>files</code> would include has been deleted</li>
-</ul>
-<p>Changes to files left out of the bundle, and to Posit Publisher’s own files in <code>.posit/</code>, don’t count.</p>
-<p>Posit Publisher uses the repository that the editor’s Source Control view has open for the project, and the same <code>git</code> executable. Without one, it looks for a repository in the workspace folder that holds the project, but not in the folders above it unless the <code>git.openRepositoryInParentFolders</code> setting is <code>always</code>. It then runs the <code>git</code> set in the <code>git.path</code> setting, if any, or else the <code>git</code> on your <code>PATH</code>. If <code>git</code> isn’t installed, no repository is found, or the project is outside the workspace, the deployment proceeds without these details.</p>
+<p>The commit has a <code>-dirty</code> suffix when any file in the project directory has uncommitted changes, or is untracked. Changes to Posit Publisher’s own files in <code>.posit/</code> don’t count.</p>
+<p>Posit Publisher runs the <code>git</code> on your <code>PATH</code>, and only uses a repository at or below the workspace folder that holds the project. If <code>git</code> isn’t installed or no such repository is found, the deployment proceeds without these details.</p>
 </section>
 </section>
 <section id="without-source-control" class="level2">
