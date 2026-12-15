@@ -367,12 +367,6 @@ export async function buildManifest(
 // Bundle creation with lockfile staging
 // ---------------------------------------------------------------------------
 
-export type BundleArchive = BundleResult & {
-  /** The file patterns the bundle was collected with: the configuration's
-   * `files`, plus any adjustment for a staged lockfile. */
-  filePatterns: string[];
-};
-
 export async function buildBundleArchive(
   projectDir: string,
   config: ConfigurationDetails,
@@ -381,7 +375,7 @@ export async function buildBundleArchive(
   onBundleProgress?: BundleProgressCallback,
   syntheticFiles?: Map<string, Buffer>,
   signal?: AbortSignal,
-): Promise<BundleArchive> {
+): Promise<BundleResult> {
   const basePatterns = config.files?.length ? [...config.files] : ["*"];
   const extraPatterns: string[] = [];
   let stagedLockfile: string | undefined;
@@ -409,19 +403,7 @@ export async function buildBundleArchive(
       signal,
     });
 
-    if (stagedLockfile && lockfilePath) {
-      // Report the lockfile the staged copy was made from, so callers see
-      // which project file the bundle's renv.lock came from. Its path starts
-      // with `../` when the lockfile is outside the project directory.
-      const toRelative = (p: string) =>
-        path.relative(projectDir, p).split(path.sep).join("/");
-      const staged = toRelative(stagedLockfile);
-      const original = toRelative(lockfilePath);
-      result.sourceFiles = result.sourceFiles.map((f) =>
-        f === staged ? original : f,
-      );
-    }
-    return { ...result, filePatterns };
+    return result;
   } finally {
     if (stagedLockfile) {
       await fs.unlink(stagedLockfile).catch(() => {});

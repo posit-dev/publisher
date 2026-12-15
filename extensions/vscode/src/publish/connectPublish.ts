@@ -2,7 +2,7 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import { AxiosError, AxiosResponse, isAxiosError } from "axios";
+import { isAxiosError } from "axios";
 
 import {
   ConnectAPI,
@@ -28,11 +28,9 @@ import {
   readPackageJson,
 } from "../inspect/nodejs/packageJson";
 
-import { bundledFileMatcher } from "../bundler/collect";
 import { readPythonRequirements } from "./dependencies";
 import {
   GitMetadata,
-  GitSearch,
   detectGitMetadata,
   serverSupportsBundleMetadata,
 } from "./gitMetadata";
@@ -55,10 +53,7 @@ import {
 import { forceProductTypeCompliance } from "../toml/configCompliance";
 import { DEFAULT_PYTHON_PACKAGE_FILE } from "../constants";
 import { fileExistsAt } from "../utils/fsUtils";
-import {
-  GeneratedRequirements,
-  generateRequirementsWithSource,
-} from "../interpreters/pythonDependencySources";
+import { generateRequirements } from "../interpreters/pythonDependencySources";
 import { logger } from "../logging";
 import type { ErrorCode } from "../utils/errorTypes";
 import type { ServerType } from "../api/types/contentRecords";
@@ -90,9 +85,9 @@ export type ConnectPublishOptions = {
   secrets?: Record<string, string>;
   /** Path to the R executable, if available. */
   rPath?: string;
-  /** Where to look for the project's git repository, for source control
-   * metadata. Omit to send none. */
-  git?: GitSearch;
+  /** Look for the project's git repository no higher than this directory,
+   * for source control metadata. Omit to send none. */
+  gitSearchRoot?: string;
   /** Positron IDE R settings (for repo URL computation). */
   positronR?: PositronRSettings;
   /** Publisher version string. */
@@ -119,7 +114,7 @@ export async function connectPublish({
   existingCreatedAt,
   secrets,
   rPath,
-  git,
+  gitSearchRoot,
   positronR,
   clientVersion,
   onProgress,
@@ -271,7 +266,7 @@ export async function connectPublish({
       throw new Error("The description cannot be longer than 4096 characters.");
     }
 
-    let generatedRequirements: GeneratedRequirements | undefined;
+    let generatedRequirements: string[] | undefined;
 
     if (config.python) {
       const packageFile =
@@ -297,7 +292,7 @@ export async function connectPublish({
         // No default requirements file on disk — try generating from lockfiles.
         // Only fall back for the default file name; non-default files are
         // explicitly configured and should not be silently substituted.
-        const generated = await generateRequirementsWithSource(projectDir);
+        const generated = await generateRequirements(projectDir);
         if (generated !== null) {
           generatedRequirements = generated;
           // The manifest was built before preflight, so its package_file
@@ -522,7 +517,7 @@ export async function connectPublish({
       syntheticFiles = new Map<string, Buffer>();
       syntheticFiles.set(
         packageFile,
-        Buffer.from(generatedRequirements.requirements.join("\n") + "\n"),
+        Buffer.from(generatedRequirements.join("\n") + "\n"),
       );
     }
 
@@ -531,8 +526,6 @@ export async function connectPublish({
       bundleSize,
       bundleChecksum,
       manifest: finalManifest,
-      sourceFiles,
-      filePatterns,
     } = await buildBundleArchive(
       projectDir,
       config,
@@ -578,7 +571,7 @@ export async function connectPublish({
 
     // Record dependencies in the deployment record
     if (generatedRequirements) {
-      record.requirements = generatedRequirements.requirements;
+      record.requirements = generatedRequirements;
     } else {
       const pythonReqs = await readPythonRequirements(
         projectDir,
@@ -610,25 +603,11 @@ export async function connectPublish({
     lastStep = "uploadBundle";
     onProgress({ step: "uploadBundle", status: "start" });
     let gitMetadata: GitMetadata | undefined;
-    if (git && serverSupportsBundleMetadata(settings.general.version)) {
-      // Detection can take a few seconds in a large repository.
-      onProgress({
-        step: "uploadBundle",
-        status: "log",
-        message: "Reading source control metadata",
-      });
-      gitMetadata = await detectGitMetadata(
-        projectDir,
-        // A generated requirements.txt reflects the file it was made from.
-        generatedRequirements
-          ? [...sourceFiles, generatedRequirements.sourceFile]
-          : sourceFiles,
-        {
-          ...git,
-          isBundledPath: bundledFileMatcher(filePatterns),
-          signal,
-        },
-      );
+    if (
+      gitSearchRoot &&
+      serverSupportsBundleMetadata(settings.general.version)
+    ) {
+      gitMetadata = await detectGitMetadata(projectDir, gitSearchRoot, signal);
     }
     await throwIfCanceled();
     if (gitMetadata) {
@@ -644,48 +623,15 @@ export async function connectPublish({
       status: "log",
       message: "Uploading files",
     });
-    // Opens a new stream on the bundle file, closing any earlier one.
-    const openBundle = (): fs.ReadStream => {
-      bundleReadStream?.destroy();
-      bundleReadStream = fs.createReadStream(bundlePath);
-      return bundleReadStream;
-    };
-    const uploadContentId = ContentID(contentId);
-    const uploadPlain = () =>
-      api.uploadBundle(
-        uploadContentId,
-        openBundle(),
-        bundleSize,
-        bundleChecksum,
-        signal,
-      );
-    const { data: bundleDTO } = gitMetadata
-      ? await api
-          .uploadBundleWithMetadata(
-            uploadContentId,
-            openBundle(),
-            bundleSize,
-            bundleChecksum,
-            gitMetadata,
-            signal,
-          )
-          .catch((err: unknown) => {
-            if (!isBundleMetadataRejection(err)) {
-              throw err;
-            }
-            // The metadata is informational; don't let it block the deploy.
-            logger.warn(
-              `Connect rejected the bundle upload with source control ` +
-                `metadata (${err.response.status}); retrying without it`,
-            );
-            onProgress({
-              step: "uploadBundle",
-              status: "log",
-              message: "Uploading files without source control metadata",
-            });
-            return uploadPlain();
-          })
-      : await uploadPlain();
+    bundleReadStream = fs.createReadStream(bundlePath);
+    const { data: bundleDTO } = await api.uploadBundle(
+      ContentID(contentId),
+      bundleReadStream,
+      bundleSize,
+      bundleChecksum,
+      signal,
+      gitMetadata,
+    );
     const bundleId = BundleID(bundleDTO.id);
     record.bundleId = bundleDTO.id;
     record.bundleUrl = getBundleUrl(serverUrl, contentId, bundleDTO.id);
@@ -975,21 +921,6 @@ function connectErrorText(data: unknown): string | undefined {
     typeof data.error === "string"
     ? data.error
     : undefined;
-}
-
-/**
- * Whether a failed bundle upload with metadata could succeed without it:
- * Connect rejecting the request as malformed or invalid. Other errors, such
- * as a bad credential, a bundle that is too large, or rate limiting, would
- * fail the plain upload too, after uploading the whole bundle again.
- */
-function isBundleMetadataRejection(
-  err: unknown,
-): err is AxiosError & { response: AxiosResponse } {
-  if (!isAxiosError(err) || !err.response) {
-    return false;
-  }
-  return err.response.status === 400 || err.response.status === 422;
 }
 
 /** Builds the warning shown when the vanity URL step fails. */
