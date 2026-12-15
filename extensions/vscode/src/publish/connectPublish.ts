@@ -32,6 +32,7 @@ import { bundledFileMatcher } from "../bundler/collect";
 import { readPythonRequirements } from "./dependencies";
 import {
   GitMetadata,
+  GitSearch,
   detectGitMetadata,
   serverSupportsBundleMetadata,
 } from "./gitMetadata";
@@ -90,9 +91,9 @@ export type ConnectPublishOptions = {
   secrets?: Record<string, string>;
   /** Path to the R executable, if available. */
   rPath?: string;
-  /** The git executable for reading source control metadata; defaults to
-   * `git` on the PATH. */
-  gitPath?: string;
+  /** Where to look for the project's git repository, for source control
+   * metadata. Omit to send none. */
+  git?: GitSearch;
   /** Positron IDE R settings (for repo URL computation). */
   positronR?: PositronRSettings;
   /** Makes sure renv is installed before scanning R dependencies without a lockfile. */
@@ -121,7 +122,7 @@ export async function connectPublish({
   existingCreatedAt,
   secrets,
   rPath,
-  gitPath,
+  git,
   positronR,
   ensureRenv,
   clientVersion,
@@ -614,7 +615,7 @@ export async function connectPublish({
     lastStep = "uploadBundle";
     onProgress({ step: "uploadBundle", status: "start" });
     let gitMetadata: GitMetadata | undefined;
-    if (serverSupportsBundleMetadata(settings.general.version)) {
+    if (git && serverSupportsBundleMetadata(settings.general.version)) {
       // Detection can take a few seconds in a large repository.
       onProgress({
         step: "uploadBundle",
@@ -628,8 +629,8 @@ export async function connectPublish({
           ? [...sourceFiles, generatedRequirements.sourceFile]
           : sourceFiles,
         {
+          ...git,
           isBundledPath: bundledFileMatcher(filePatterns),
-          gitPath,
           signal,
         },
       );

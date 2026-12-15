@@ -150,6 +150,29 @@ describe.skipIf(!hasGit())("detectGitMetadata", () => {
     expect(await detectGitMetadata(tmp, [])).toBeUndefined();
   });
 
+  test("ignores a repository above searchRoot", async () => {
+    const { project } = initRepo();
+    expect(
+      await detectGitMetadata(project, ["app.py"], { searchRoot: project }),
+    ).toBeUndefined();
+  });
+
+  test("uses a repository rooted at searchRoot", async () => {
+    const { repo, project } = initRepo();
+    const meta = await detectGitMetadata(project, ["app.py"], {
+      searchRoot: repo,
+    });
+    expect(meta?.source_commit).toBe(head(repo));
+  });
+
+  test("uses a repository below searchRoot", async () => {
+    const { repo, project } = initRepo();
+    const meta = await detectGitMetadata(project, ["app.py"], {
+      searchRoot: tmp,
+    });
+    expect(meta?.source_commit).toBe(head(repo));
+  });
+
   test("reads commit, subject, branch, and origin from a subdirectory", async () => {
     const { repo, project } = initRepo();
     git(

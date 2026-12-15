@@ -561,7 +561,7 @@ describe("connectPublish", () => {
       const settings = makeSettings();
       settings.general.version = version;
       vi.mocked(api.getSettings).mockResolvedValue(settings);
-      return makeOptions({ ...overrides, api });
+      return makeOptions({ git: {}, ...overrides, api });
     }
 
     test("checks the file a generated requirements.txt was made from", async () => {
@@ -596,7 +596,7 @@ describe("connectPublish", () => {
       const { detectGitMetadata } = await import("./gitMetadata");
       vi.mocked(detectGitMetadata).mockResolvedValueOnce(GIT_METADATA);
       const opts = optsWithServerVersion("2025.12.0", {
-        gitPath: "/usr/local/bin/git",
+        git: { gitPath: "/usr/local/bin/git", searchRoot: "/projects" },
       });
       await connectPublish(opts);
 
@@ -604,7 +604,10 @@ describe("connectPublish", () => {
       expect(detectGitMetadata).toHaveBeenCalledWith(
         "/projects/myapp",
         ["app.py"],
-        expect.objectContaining({ gitPath: "/usr/local/bin/git" }),
+        expect.objectContaining({
+          gitPath: "/usr/local/bin/git",
+          searchRoot: "/projects",
+        }),
       );
       const isBundledPath =
         vi.mocked(detectGitMetadata).mock.calls[0]?.[2]?.isBundledPath;
@@ -701,6 +704,14 @@ describe("connectPublish", () => {
       await connectPublish(opts);
       expect(opts.api.uploadBundle).toHaveBeenCalledOnce();
       expect(opts.api.uploadBundleWithMetadata).not.toHaveBeenCalled();
+    });
+
+    test("skips git detection without a place to look for a repository", async () => {
+      const { detectGitMetadata } = await import("./gitMetadata");
+      const opts = optsWithServerVersion("2025.12.0", { git: undefined });
+      await connectPublish(opts);
+      expect(detectGitMetadata).not.toHaveBeenCalled();
+      expect(opts.api.uploadBundle).toHaveBeenCalledOnce();
     });
 
     test.each([["2025.11.0"], [""], [undefined]])(
