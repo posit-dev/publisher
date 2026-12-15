@@ -441,7 +441,8 @@ ul.task-list li input[type="checkbox"] {
 <li>the file a generated <code>requirements.txt</code> was made from (<code>pylock.toml</code>, <code>uv.lock</code>, or <code>pyproject.toml</code>) has uncommitted changes</li>
 <li>a committed file that the configuration’s <code>files</code> would include has been deleted</li>
 </ul>
-<p>Changes to files left out of the bundle, and to Posit Publisher’s own files in <code>.posit/</code>, don’t count. If <code>git</code> isn’t installed or the project isn’t in a repository, the deployment proceeds without these details. Posit Publisher runs the <code>git</code> set in VS Code’s <code>git.path</code> setting, if any, or else the <code>git</code> on your <code>PATH</code>.</p>
+<p>Changes to files left out of the bundle, and to Posit Publisher’s own files in <code>.posit/</code>, don’t count.</p>
+<p>Posit Publisher uses the repository that the editor’s Source Control view has open for the project, and the same <code>git</code> executable. Without one, it looks for a repository in the workspace folder that holds the project, but not in the folders above it unless the <code>git.openRepositoryInParentFolders</code> setting is <code>always</code>. It then runs the <code>git</code> set in the <code>git.path</code> setting, if any, or else the <code>git</code> on your <code>PATH</code>. If <code>git</code> isn’t installed, no repository is found, or the project is outside the workspace, the deployment proceeds without these details.</p>
 </section>
 </section>
 <section id="without-source-control" class="level2">
