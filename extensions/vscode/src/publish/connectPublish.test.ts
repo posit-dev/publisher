@@ -152,6 +152,12 @@ vi.mock("./dependencies", () => ({
   readPythonRequirements: vi.fn().mockResolvedValue(undefined),
 }));
 
+// Mock git detection (spawns git); keep the real version check.
+vi.mock("./gitMetadata", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./gitMetadata")>()),
+  detectGitMetadata: vi.fn().mockResolvedValue(undefined),
+}));
+
 // Mock R library mapper
 vi.mock("./rLibraryMapper", () => ({
   libraryToManifestPackages: vi
@@ -408,6 +414,7 @@ function makeMockApi(): ConnectAPI {
     createDeployment: vi.fn().mockResolvedValue({ data: TEST_CONTENT }),
     updateDeployment: vi.fn().mockResolvedValue(undefined),
     uploadBundle: vi.fn().mockResolvedValue({ data: TEST_BUNDLE }),
+    uploadBundleWithMetadata: vi.fn().mockResolvedValue({ data: TEST_BUNDLE }),
     deployBundle: vi.fn().mockResolvedValue({ data: TEST_DEPLOY_OUTPUT }),
     waitForTask: vi.fn().mockResolvedValue(TEST_TASK),
     validateDeployment: vi.fn().mockResolvedValue(undefined),
@@ -534,6 +541,65 @@ describe("connectPublish", () => {
       bundle.bundleSize,
       bundle.bundleChecksum,
       undefined, // signal
+    );
+  });
+
+  describe("source control metadata", () => {
+    const GIT_METADATA = {
+      source: "git" as const,
+      source_repo: "https://github.com/org/repo.git",
+      source_branch: "main",
+      source_commit: "abc123",
+    };
+
+    function optsWithServerVersion(version: string | undefined) {
+      const api = makeMockApi();
+      const settings = makeSettings();
+      settings.general.version = version;
+      vi.mocked(api.getSettings).mockResolvedValue(settings);
+      return makeOptions({ api });
+    }
+
+    test("uploads git metadata to Connect 2025.12.0+", async () => {
+      const { detectGitMetadata } = await import("./gitMetadata");
+      vi.mocked(detectGitMetadata).mockResolvedValueOnce(GIT_METADATA);
+      const opts = optsWithServerVersion("2025.12.0");
+      await connectPublish(opts);
+
+      const bundle = await firstBundleResult();
+      expect(detectGitMetadata).toHaveBeenCalledWith("/projects/myapp");
+      expect(opts.api.uploadBundle).not.toHaveBeenCalled();
+      expect(opts.api.uploadBundleWithMetadata).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.any(Function),
+        bundle.bundleSize,
+        GIT_METADATA,
+        undefined,
+      );
+      const events = vi
+        .mocked(opts.onProgress)
+        .mock.calls.map(([e]) => e)
+        .filter((e) => e.message === "Including source control metadata");
+      expect(events).toHaveLength(1);
+    });
+
+    test("plain upload when not in a git repo", async () => {
+      const opts = optsWithServerVersion("2026.01.0");
+      await connectPublish(opts);
+      expect(opts.api.uploadBundle).toHaveBeenCalledOnce();
+      expect(opts.api.uploadBundleWithMetadata).not.toHaveBeenCalled();
+    });
+
+    test.each([["2025.11.0"], [""], [undefined]])(
+      "skips git detection for server version %j",
+      async (version) => {
+        const { detectGitMetadata } = await import("./gitMetadata");
+        const opts = optsWithServerVersion(version);
+        await connectPublish(opts);
+        expect(detectGitMetadata).not.toHaveBeenCalled();
+        expect(opts.api.uploadBundle).toHaveBeenCalledOnce();
+        expect(opts.api.uploadBundleWithMetadata).not.toHaveBeenCalled();
+      },
     );
   });
 

@@ -12,7 +12,7 @@ import {
   TaskID,
   isCertificateError,
 } from "@posit-dev/connect-api";
-import type { AllSettings } from "@posit-dev/connect-api";
+import type { AllSettings, BundleDTO } from "@posit-dev/connect-api";
 
 import {
   ContentType,
@@ -29,6 +29,7 @@ import {
 } from "../inspect/nodejs/packageJson";
 
 import { readPythonRequirements } from "./dependencies";
+import { detectGitMetadata, serverSupportsBundleMetadata } from "./gitMetadata";
 import {
   CanceledError,
   buildManifest,
@@ -603,14 +604,38 @@ export async function connectPublish({
       status: "log",
       message: "Uploading files",
     });
-    bundleReadStream = fs.createReadStream(bundlePath);
-    const { data: bundleDTO } = await api.uploadBundle(
-      ContentID(contentId),
-      bundleReadStream,
-      bundleSize,
-      bundleChecksum,
-      signal,
-    );
+    const gitMetadata = serverSupportsBundleMetadata(settings.general.version)
+      ? await detectGitMetadata(projectDir)
+      : undefined;
+    let bundleDTO: BundleDTO;
+    if (gitMetadata) {
+      onProgress({
+        step: "uploadBundle",
+        status: "log",
+        message: "Including source control metadata",
+        data: { ...gitMetadata },
+      });
+      ({ data: bundleDTO } = await api.uploadBundleWithMetadata(
+        ContentID(contentId),
+        () => {
+          // Track the latest stream so the finally block can close it.
+          bundleReadStream = fs.createReadStream(bundlePath);
+          return bundleReadStream;
+        },
+        bundleSize,
+        gitMetadata,
+        signal,
+      ));
+    } else {
+      bundleReadStream = fs.createReadStream(bundlePath);
+      ({ data: bundleDTO } = await api.uploadBundle(
+        ContentID(contentId),
+        bundleReadStream,
+        bundleSize,
+        bundleChecksum,
+        signal,
+      ));
+    }
     const bundleId = BundleID(bundleDTO.id);
     record.bundleId = bundleDTO.id;
     record.bundleUrl = getBundleUrl(serverUrl, contentId, bundleDTO.id);

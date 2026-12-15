@@ -1,5 +1,6 @@
 // Copyright (C) 2026 by Posit Software, PBC.
 
+import crypto from "crypto";
 import https from "https";
 import { Readable } from "stream";
 import type { ClientRequest, IncomingMessage } from "http";
@@ -523,6 +524,63 @@ export class ConnectAPI {
     );
   }
 
+  /**
+   * Uploads a bundle archive together with bundle metadata (e.g. source
+   * control info: `source`, `source_repo`, `source_branch`, `source_commit`).
+   * Requires Connect 2025.12.0 or later; callers should gate on the server
+   * version.
+   *
+   * The request body is `multipart/form-data` with an `archive` file part
+   * followed by a `metadata` part holding a JSON object of strings. The body
+   * is streamed: `openArchive` is called twice, once to compute the MD5 of
+   * the full multipart body (needed for token-auth request signing) and
+   * once to stream it to the server.
+   */
+  async uploadBundleWithMetadata(
+    contentId: ContentID,
+    openArchive: () => Readable,
+    archiveSize: number,
+    metadata: Record<string, string>,
+    signal?: AbortSignal,
+  ): Promise<AxiosResponse<BundleDTO>> {
+    const { prefix, suffix, contentType } = multipartBundleEnvelope(metadata);
+
+    const hash = crypto.createHash("md5");
+    hash.update(prefix);
+    for await (const chunk of openArchive()) {
+      signal?.throwIfAborted();
+      hash.update(chunk);
+    }
+    hash.update(suffix);
+    const checksum = hash.digest("base64");
+
+    const archive = openArchive();
+    const body = Readable.from(
+      (async function* () {
+        yield prefix;
+        // for-await closes the archive stream if the body is destroyed early
+        for await (const chunk of archive) {
+          yield chunk;
+        }
+        yield suffix;
+      })(),
+    );
+
+    return this.client.post<BundleDTO>(
+      `/__api__/v1/content/${contentId}/bundles`,
+      body,
+      {
+        headers: {
+          "Content-Type": contentType,
+          "Content-Length": prefix.length + archiveSize + suffix.length,
+          "X-Content-Checksum": checksum,
+        },
+        maxRedirects: 0,
+        signal,
+      },
+    );
+  }
+
   /** Downloads a bundle archive as raw bytes. */
   async downloadBundle(
     contentId: ContentID,
@@ -708,6 +766,38 @@ export class ConnectAPI {
 
     return { general, user, application, scheduler, python, r, quarto, nodejs };
   }
+}
+
+/**
+ * Builds the bytes that surround the archive in a multipart bundle upload:
+ * everything before the archive bytes (`prefix`) and everything after
+ * (`suffix`, which carries the metadata part and the closing boundary).
+ */
+export function multipartBundleEnvelope(
+  metadata: Record<string, string>,
+  boundary: string = crypto.randomBytes(16).toString("hex"),
+): { prefix: Buffer; suffix: Buffer; contentType: string } {
+  const CRLF = "\r\n";
+  const prefix = Buffer.from(
+    `--${boundary}${CRLF}` +
+      `Content-Disposition: form-data; name="archive"; filename="bundle.tar.gz"${CRLF}` +
+      `Content-Type: application/gzip${CRLF}` +
+      CRLF,
+  );
+  const suffix = Buffer.from(
+    CRLF +
+      `--${boundary}${CRLF}` +
+      `Content-Disposition: form-data; name="metadata"${CRLF}` +
+      CRLF +
+      JSON.stringify(metadata) +
+      CRLF +
+      `--${boundary}--${CRLF}`,
+  );
+  return {
+    prefix,
+    suffix,
+    contentType: `multipart/form-data; boundary=${boundary}`,
+  };
 }
 
 /** Detect TLS/certificate errors from axios error codes. */
