@@ -102,9 +102,8 @@ function gitRunner(
  * the directory is not in a repository, or nothing useful could be read.
  *
  * `bundledFiles` lists the project files that went into the bundle, relative
- * to `projectDir` with forward slashes; a file outside `projectDir` starts
- * with `../`. The commit gets a `-dirty` suffix
- * when the bundle can't be shown to match it; see `bundleDiffersFromHead`.
+ * to `projectDir` with forward slashes. The commit gets a `-dirty` suffix when the
+ * bundle can't be shown to match it; see `bundleDiffersFromHead`.
  */
 export async function detectGitMetadata(
   projectDir: string,
@@ -181,12 +180,17 @@ function hasFileOrParent(paths: ReadonlySet<string>, file: string): boolean {
  * don't count. Neither do files under `.posit/`, where Publisher writes its
  * own state (configuration, deployment records, staged lockfiles) during the
  * deploy. If git can't answer, the bundle can't be shown to match, so this
- * returns true; that includes a bundled file outside the repository.
+ * returns true. So does a bundled file outside the project directory (a
+ * path starting with `../`): content must be self-contained, and such a file
+ * isn't checked.
  *
  * git compares a tracked symlink by its target path, not the contents of
  * the file it points to, so a changed file reached through a committed
  * symlink isn't detected. Files bundled from a symlinked directory aren't
- * tracked under that path and always count as uncommitted.
+ * tracked under that path and always count as uncommitted. So does a file
+ * whose name on disk differs from the name git tracks only in case or in
+ * Unicode normalization (as macOS git, with core.precomposeunicode, reports
+ * names in NFC).
  */
 async function bundleDiffersFromHead(
   git: Git,
@@ -194,12 +198,17 @@ async function bundleDiffersFromHead(
   isBundledPath: (relativePath: string) => boolean = () => true,
 ): Promise<boolean> {
   const files = bundledFiles.filter((file) => !isPublisherPath(file));
-  // Bundled files outside the project directory (such as an R lockfile
-  // configured as "../renv.lock") need naming, since "." doesn't cover them.
-  const outsideProject = files
-    .filter((file) => file.startsWith("../"))
-    .map((file) => `:(literal)${file}`);
-  const pathspec = ["--", ".", ":(exclude).posit", ...outsideProject];
+  // Only a configuration that breaks the rules gets one, such as an R
+  // package_file of "../renv.lock".
+  const outsideProject = files.find((file) => file.startsWith("../"));
+  if (outsideProject !== undefined) {
+    logger.debug(
+      `Bundled file ${outsideProject} is outside the project directory; ` +
+        `marking commit as dirty`,
+    );
+    return true;
+  }
+  const pathspec = ["--", ".", ":(exclude).posit"];
   // The listings print paths relative to the repository root, NUL-separated
   // and unquoted; --show-prefix gives the project directory's place in it.
   const [prefix, tracked, changes] = await Promise.all([
@@ -236,12 +245,7 @@ async function bundleDiffersFromHead(
       continue;
     }
     if (status === "D") {
-      // A deleted file outside the project directory was named in the
-      // pathspec only because it is bundled.
-      const deletionCounts =
-        !file.startsWith(projectPrefix) ||
-        isBundledPath(file.slice(projectPrefix.length));
-      if (deletionCounts) {
+      if (isBundledPath(file.slice(projectPrefix.length))) {
         logger.debug(`Tracked file deleted: ${file}; marking commit as dirty`);
         return true;
       }
@@ -251,7 +255,7 @@ async function bundleDiffersFromHead(
   }
 
   const differing = files.find((file) => {
-    const repoPath = path.posix.normalize(projectPrefix + file);
+    const repoPath = projectPrefix + file;
     return (
       !trackedFiles.has(repoPath) || hasFileOrParent(changedPaths, repoPath)
     );
