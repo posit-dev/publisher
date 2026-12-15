@@ -239,33 +239,47 @@ describe.skipIf(!hasGit())("detectGitMetadata", () => {
     expect(meta?.source_description).toBe("Add the app");
   });
 
-  test("marks the commit dirty when a submodule file is modified", async () => {
-    const { repo, project } = initRepo();
-    const lib = path.join(tmp, "lib repo");
-    fs.mkdirSync(lib);
-    git(lib, "init", "-q", "-b", "main");
-    git(lib, "config", "user.email", "test@example.com");
-    git(lib, "config", "user.name", "Test");
-    git(lib, "config", "commit.gpgsign", "false");
-    fs.writeFileSync(path.join(lib, "util.py"), "x = 1\n");
-    git(lib, "add", ".");
-    git(lib, "commit", "-q", "-m", "util");
-    git(
-      repo,
-      "-c",
-      "protocol.file.allow=always",
-      "submodule",
-      "-q",
-      "add",
-      lib,
-      "my app/lib",
-    );
-    git(repo, "commit", "-q", "-m", "Add lib");
-    expect((await detect(project))?.source_commit).toBe(head(repo));
+  // Adding a submodule runs several git commands, which are slow on Windows.
+  describe("with a submodule in the project", { timeout: 20_000 }, () => {
+    function addSubmodule(repo: string): string {
+      const lib = path.join(tmp, "lib repo");
+      fs.mkdirSync(lib);
+      git(lib, "init", "-q", "-b", "main");
+      git(lib, "config", "user.email", "test@example.com");
+      git(lib, "config", "user.name", "Test");
+      git(lib, "config", "commit.gpgsign", "false");
+      fs.writeFileSync(path.join(lib, "util.py"), "x = 1\n");
+      git(lib, "add", ".");
+      git(lib, "commit", "-q", "-m", "util");
+      git(
+        repo,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "-q",
+        "add",
+        lib,
+        "my app/lib",
+      );
+      git(repo, "commit", "-q", "-m", "Add lib");
+      return path.join(repo, "my app", "lib");
+    }
 
-    git(repo, "config", "diff.ignoreSubmodules", "all");
-    fs.writeFileSync(path.join(project, "lib", "util.py"), "x = 2\n");
-    expect((await detect(project))?.source_commit).toBe(`${head(repo)}-dirty`);
+    test("treats an unchanged submodule as committed", async () => {
+      const { repo, project } = initRepo();
+      addSubmodule(repo);
+      expect((await detect(project))?.source_commit).toBe(head(repo));
+    });
+
+    test("marks the commit dirty when a submodule file is modified", async () => {
+      const { repo, project } = initRepo();
+      const lib = addSubmodule(repo);
+      git(repo, "config", "diff.ignoreSubmodules", "all");
+      fs.writeFileSync(path.join(lib, "util.py"), "x = 2\n");
+      expect((await detect(project))?.source_commit).toBe(
+        `${head(repo)}-dirty`,
+      );
+    });
   });
 
   test("returns undefined when canceled", async () => {
