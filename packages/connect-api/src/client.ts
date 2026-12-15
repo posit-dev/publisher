@@ -526,7 +526,8 @@ export class ConnectAPI {
 
   /**
    * Uploads a bundle archive together with bundle metadata (e.g. source
-   * control info: `source`, `source_repo`, `source_branch`, `source_commit`).
+   * control info: `source`, `source_repo`, `source_branch`, `source_commit`,
+   * `source_description`).
    * Requires Connect 2025.12.0 or later; callers should gate on the server
    * version.
    *
