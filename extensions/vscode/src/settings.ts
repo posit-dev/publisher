@@ -18,8 +18,8 @@ export function verifyCertificates(): boolean {
 
 /**
  * The git executable named by the VS Code git extension's `git.path`
- * setting (a path, or a list of paths tried in order): the first that
- * exists, or undefined when none is set or found.
+ * setting (a path, or a list of paths tried in order): the first that is
+ * a file, or undefined when none is set or found.
  */
 export function configuredGitPath(): string | undefined {
   const setting = workspace
@@ -28,8 +28,14 @@ export function configuredGitPath(): string | undefined {
   const candidates = Array.isArray(setting) ? setting : [setting];
   return candidates.find(
     (candidate): candidate is string =>
-      typeof candidate === "string" &&
-      candidate !== "" &&
-      fs.existsSync(candidate),
+      typeof candidate === "string" && candidate !== "" && isFile(candidate),
   );
+}
+
+function isFile(candidate: string): boolean {
+  try {
+    return fs.statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
 }
