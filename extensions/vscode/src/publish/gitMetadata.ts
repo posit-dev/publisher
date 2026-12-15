@@ -1,6 +1,7 @@
 // Copyright (C) 2026 by Posit Software, PBC.
 
 import { execFile } from "node:child_process";
+import * as path from "node:path";
 
 import { logger } from "../logging";
 
@@ -47,6 +48,14 @@ function runGit(
         signal,
       },
       (err, stdout) => {
+        if (err?.killed && !signal?.aborted) {
+          // A slow git in a large repository would otherwise leave no trace
+          // of why, for example, the commit was marked dirty.
+          logger.info(
+            `git ${args[0]} timed out after ${GIT_TIMEOUT_MS / 1000}s; ` +
+              `continuing without its result`,
+          );
+        }
         resolve(err ? undefined : stdout);
       },
     );
@@ -59,7 +68,8 @@ function runGit(
  * the directory is not in a repository, or nothing useful could be read.
  *
  * `bundledFiles` lists the project files that went into the bundle, relative
- * to `projectDir` with forward slashes. The commit gets a `-dirty` suffix
+ * to `projectDir` with forward slashes; a file outside `projectDir` starts
+ * with `../`. The commit gets a `-dirty` suffix
  * when the bundle can't be shown to match it; see `bundleDiffersFromHead`.
  */
 export async function detectGitMetadata(
@@ -77,7 +87,9 @@ export async function detectGitMetadata(
 
   const [commit, subject, dirty, branch, remoteUrl] = await Promise.all([
     gitLine(["rev-parse", "HEAD"]),
-    gitLine(["log", "-1", "--format=%s"]),
+    // With log.showSignature set, git prints the signature check of a signed
+    // commit ahead of the formatted subject.
+    gitLine(["log", "-1", "--no-show-signature", "--format=%s"]),
     bundleDiffersFromHead(git, bundledFiles),
     detectBranch(gitLine),
     detectRemoteUrl(gitLine),
@@ -113,42 +125,65 @@ function splitNul(output: string): string[] {
 }
 
 /**
+ * Whether `file` or a directory containing it is in `paths`. git reports a
+ * changed submodule by its directory, not by the files in it.
+ */
+function hasFileOrParent(paths: ReadonlySet<string>, file: string): boolean {
+  for (let p = file; p !== "." && p !== "/"; p = path.posix.dirname(p)) {
+    if (paths.has(p)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Whether the bundle may differ from the HEAD commit: true when a bundled
  * file is not tracked by git (untracked or ignored) or differs from HEAD
  * (staged or not), or when a tracked file in the project directory has been
- * deleted, since the bundle can't contain it. Files changed but left out of
- * the bundle don't count. Neither do files under `.posit/`, where Publisher
- * writes its own state (configuration, deployment records, staged
- * lockfiles) during the deploy. If git can't answer, the bundle can't be
- * shown to match, so this returns true.
+ * deleted, since the bundle can't contain it. Files in submodules count as
+ * tracked, and as changed when their submodule differs from the commit
+ * recorded in HEAD. Files changed but left out of the bundle don't count.
+ * Neither do files under `.posit/`, where Publisher writes its own state
+ * (configuration, deployment records, staged lockfiles) during the deploy.
+ * If git can't answer, the bundle can't be shown to match, so this returns
+ * true; that includes a bundled file outside the repository.
  */
 async function bundleDiffersFromHead(
   git: Git,
   bundledFiles: readonly string[],
 ): Promise<boolean> {
-  const pathspec = ["--", ".", ":(exclude).posit"];
-  // Both commands print paths relative to the project directory (the cwd),
-  // NUL-separated and unquoted.
-  const [tracked, changes] = await Promise.all([
-    git(["ls-files", "-z", ...pathspec]),
+  const files = bundledFiles.filter((file) => !isPublisherPath(file));
+  // Bundled files outside the project directory (such as an R lockfile
+  // configured as "../renv.lock") need naming, since "." doesn't cover them.
+  const outsideProject = files
+    .filter((file) => file.startsWith("../"))
+    .map((file) => `:(literal)${file}`);
+  const pathspec = ["--", ".", ":(exclude).posit", ...outsideProject];
+  // The listings print paths relative to the repository root, NUL-separated
+  // and unquoted; --show-prefix gives the project directory's place in it.
+  const [prefix, tracked, changes] = await Promise.all([
+    git(["rev-parse", "--show-prefix"]),
+    git(["ls-files", "--recurse-submodules", "--full-name", "-z", ...pathspec]),
     git([
       "diff",
       "HEAD",
       "--name-status",
       "--no-renames",
       "--no-ext-diff",
-      "--relative",
+      // Override diff.ignoreSubmodules and .gitmodules ignore settings.
+      "--ignore-submodules=none",
       "-z",
       ...pathspec,
     ]),
   ]);
-  if (tracked === undefined || changes === undefined) {
+  if (prefix === undefined || tracked === undefined || changes === undefined) {
     logger.debug("git could not list files; marking commit as dirty");
     return true;
   }
 
   const trackedFiles = new Set(splitNul(tracked));
-  const changedFiles = new Set<string>();
+  const changedPaths = new Set<string>();
   // --name-status -z output alternates status letter and path.
   const fields = splitNul(changes);
   for (let i = 0; i + 1 < fields.length; i += 2) {
@@ -158,15 +193,18 @@ async function bundleDiffersFromHead(
       return true;
     }
     if (file) {
-      changedFiles.add(file);
+      changedPaths.add(file);
     }
   }
 
-  const differing = bundledFiles.find(
-    (file) =>
-      !isPublisherPath(file) &&
-      (!trackedFiles.has(file) || changedFiles.has(file)),
-  );
+  // Only the trailing newline: directory names may end in spaces.
+  const projectPrefix = prefix.replace(/\n$/, "");
+  const differing = files.find((file) => {
+    const repoPath = path.posix.normalize(projectPrefix + file);
+    return (
+      !trackedFiles.has(repoPath) || hasFileOrParent(changedPaths, repoPath)
+    );
+  });
   if (differing !== undefined) {
     logger.debug(
       `Bundled file ${differing} is uncommitted; marking commit as dirty`,
@@ -241,7 +279,8 @@ function sshToHttps(host: string, repoPath: string): string {
 export function normalizeGitUrl(url: string): string | undefined {
   // scp-like syntax: [user@]host:path (no scheme, no slash before the colon).
   // A one-letter "host" is a Windows drive letter, as git also treats it.
-  const scp = /^(?:[^@/\\]+@)?([^:/\\]{2,}):(?!\/)(.+)$/.exec(url);
+  // The path may be absolute, as in git@host:/srv/repo.git.
+  const scp = /^(?:[^@/\\]+@)?([^:/\\]{2,}):(.+)$/.exec(url);
   if (scp?.[1] && scp[2] && !url.includes("://")) {
     return sshToHttps(scp[1], scp[2]);
   }

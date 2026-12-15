@@ -160,29 +160,37 @@ export async function readUvLockDependencies(
   return result;
 }
 
+/** Requirement lines generated from another dependency source. */
+export type GeneratedRequirements = {
+  requirements: string[];
+  /** The file they were read from, relative to the project directory. */
+  sourceFile: "pylock.toml" | "uv.lock" | "pyproject.toml";
+};
+
 /**
  * Try to generate Python requirements from pylock.toml, uv.lock, or pyproject.toml.
  *
  * Priority: pylock.toml (PEP 751, pinned) > uv.lock (pinned, full transitive set)
  *         > pyproject.toml (declared).
- * Returns the requirement lines, or null if no source is available.
+ * Returns the requirement lines and the file they came from, or null if no
+ * source is available.
  *
  * Note: readPyProjectDependencies accepts an optionalGroups parameter for including
  * [project.optional-dependencies] groups. This will be wired through once the
  * optional_dependency_groups config field is added to the publishing schema.
  */
-export async function generateRequirements(
+export async function generateRequirementsWithSource(
   projectDir: string,
   optionalGroups?: string[],
-): Promise<string[] | null> {
+): Promise<GeneratedRequirements | null> {
   const fromPyLock = await readPyLockDependencies(projectDir);
   if (fromPyLock !== null) {
-    return fromPyLock;
+    return { requirements: fromPyLock, sourceFile: "pylock.toml" };
   }
 
   const fromUvLock = await readUvLockDependencies(projectDir);
   if (fromUvLock !== null) {
-    return fromUvLock;
+    return { requirements: fromUvLock, sourceFile: "uv.lock" };
   }
 
   const fromPyProject = await readPyProjectDependencies(
@@ -190,8 +198,23 @@ export async function generateRequirements(
     optionalGroups,
   );
   if (fromPyProject !== null) {
-    return fromPyProject;
+    return { requirements: fromPyProject, sourceFile: "pyproject.toml" };
   }
 
   return null;
+}
+
+/**
+ * The requirement lines from `generateRequirementsWithSource`, or null if no
+ * source is available.
+ */
+export async function generateRequirements(
+  projectDir: string,
+  optionalGroups?: string[],
+): Promise<string[] | null> {
+  const generated = await generateRequirementsWithSource(
+    projectDir,
+    optionalGroups,
+  );
+  return generated?.requirements ?? null;
 }
