@@ -13,6 +13,7 @@ export const Method = {
   GetVanityURL: "GetVanityURL",
   SetVanityURL: "SetVanityURL",
   UploadBundle: "UploadBundle",
+  UploadBundleWithMetadata: "UploadBundleWithMetadata",
   LatestBundleID: "LatestBundleID",
   DownloadBundle: "DownloadBundle",
   DeployBundle: "DeployBundle",
