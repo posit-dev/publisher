@@ -567,7 +567,10 @@ describe("connectPublish", () => {
       await connectPublish(opts);
 
       const bundle = await firstBundleResult();
-      expect(detectGitMetadata).toHaveBeenCalledWith("/projects/myapp");
+      expect(detectGitMetadata).toHaveBeenCalledWith(
+        "/projects/myapp",
+        undefined,
+      );
       expect(opts.api.uploadBundle).not.toHaveBeenCalled();
       expect(opts.api.uploadBundleWithMetadata).toHaveBeenCalledWith(
         expect.anything(),
@@ -581,6 +584,29 @@ describe("connectPublish", () => {
         .mock.calls.map(([e]) => e)
         .filter((e) => e.message === "Including source control metadata");
       expect(events).toHaveLength(1);
+    });
+
+    test("cancel during git detection stops before the upload", async () => {
+      const { detectGitMetadata } = await import("./gitMetadata");
+      const controller = new AbortController();
+      vi.mocked(detectGitMetadata).mockImplementationOnce(() => {
+        controller.abort();
+        return Promise.resolve(undefined);
+      });
+      const opts = optsWithServerVersion("2025.12.0");
+      opts.signal = controller.signal;
+
+      await expect(connectPublish(opts)).rejects.toThrow(CanceledError);
+      expect(detectGitMetadata).toHaveBeenCalledWith(
+        "/projects/myapp",
+        controller.signal,
+      );
+      expect(opts.api.uploadBundle).not.toHaveBeenCalled();
+      expect(opts.api.uploadBundleWithMetadata).not.toHaveBeenCalled();
+      expect(progressSteps(vi.mocked(opts.onProgress))).not.toContainEqual({
+        step: "uploadBundle",
+        status: "start",
+      });
     });
 
     test("plain upload when not in a git repo", async () => {

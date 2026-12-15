@@ -18,14 +18,30 @@ export type GitMetadata = {
 };
 
 const GIT_TIMEOUT_MS = 5000;
+// `git status` output can be large in a project with many changed files;
+// running out of buffer must not be mistaken for a clean tree.
+const GIT_MAX_BUFFER = 16 * 1024 * 1024;
 
-/** Runs git in `cwd`; resolves to trimmed stdout, or undefined on any failure. */
-function runGit(cwd: string, args: string[]): Promise<string | undefined> {
+/**
+ * Runs git in `cwd`; resolves to trimmed stdout, or undefined on any failure
+ * (including timeout, output overflow, and cancellation via `signal`).
+ */
+function runGit(
+  cwd: string,
+  args: string[],
+  signal?: AbortSignal,
+): Promise<string | undefined> {
   return new Promise((resolve) => {
     execFile(
       "git",
       args,
-      { cwd, timeout: GIT_TIMEOUT_MS, windowsHide: true },
+      {
+        cwd,
+        timeout: GIT_TIMEOUT_MS,
+        maxBuffer: GIT_MAX_BUFFER,
+        windowsHide: true,
+        signal,
+      },
       (err, stdout) => {
         if (err) {
           resolve(undefined);
@@ -44,27 +60,37 @@ function runGit(cwd: string, args: string[]): Promise<string | undefined> {
  *
  * The commit gets a `-dirty` suffix when the project directory has
  * uncommitted changes (including untracked, non-ignored files), since the
- * bundle is built from files on disk rather than from the commit.
+ * bundle is built from files on disk rather than from the commit. Files
+ * under `.posit/` are left out of that check: Publisher writes its own
+ * state there (configuration, deployment records, staged lockfiles) during
+ * the deploy. If the check itself fails, the commit is marked dirty, since
+ * it can't be shown to match.
  */
 export async function detectGitMetadata(
   projectDir: string,
+  signal?: AbortSignal,
 ): Promise<GitMetadata | undefined> {
-  if ((await runGit(projectDir, ["rev-parse", "--git-dir"])) === undefined) {
+  const git = (args: string[]) => runGit(projectDir, args, signal);
+
+  if ((await git(["rev-parse", "--git-dir"])) === undefined) {
     logger.debug(`No git repository found at ${projectDir}`);
     return undefined;
   }
 
   const [commit, subject, status, branch, remoteUrl] = await Promise.all([
-    runGit(projectDir, ["rev-parse", "HEAD"]),
-    runGit(projectDir, ["log", "-1", "--format=%s"]),
-    runGit(projectDir, ["status", "--porcelain", "--", "."]),
-    detectBranch(projectDir),
-    detectRemoteUrl(projectDir),
+    git(["rev-parse", "HEAD"]),
+    git(["log", "-1", "--format=%s"]),
+    git(["status", "--porcelain", "--", ".", ":(exclude).posit"]),
+    detectBranch(git),
+    detectRemoteUrl(git),
   ]);
 
   const metadata: GitMetadata = { source: "git" };
   if (commit) {
-    metadata.source_commit = status ? `${commit}-dirty` : commit;
+    if (status === undefined) {
+      logger.debug("git status failed; marking commit as dirty");
+    }
+    metadata.source_commit = status === "" ? commit : `${commit}-dirty`;
     if (subject) {
       metadata.source_description = subject;
     }
@@ -84,27 +110,28 @@ export async function detectGitMetadata(
 }
 
 /** Current branch name; for a detached HEAD, an exactly-matching tag if any. */
-async function detectBranch(cwd: string): Promise<string | undefined> {
-  const branch = await runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+type Git = (args: string[]) => Promise<string | undefined>;
+
+async function detectBranch(git: Git): Promise<string | undefined> {
+  const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"]);
   if (branch && branch !== "HEAD") {
     return branch;
   }
   return (
-    (await runGit(cwd, ["describe", "--exact-match", "--tags", "HEAD"])) ||
-    undefined
+    (await git(["describe", "--exact-match", "--tags", "HEAD"])) || undefined
   );
 }
 
 /** URL of the `origin` remote, or of the only remote if there is just one. */
-async function detectRemoteUrl(cwd: string): Promise<string | undefined> {
-  const origin = await runGit(cwd, ["remote", "get-url", "origin"]);
+async function detectRemoteUrl(git: Git): Promise<string | undefined> {
+  const origin = await git(["remote", "get-url", "origin"]);
   if (origin) {
     return origin;
   }
-  const remotes = (await runGit(cwd, ["remote"]))?.split("\n").filter(Boolean);
+  const remotes = (await git(["remote"]))?.split("\n").filter(Boolean);
   const [only] = remotes ?? [];
   if (remotes?.length === 1 && only) {
-    return runGit(cwd, ["remote", "get-url", only]);
+    return git(["remote", "get-url", only]);
   }
   return undefined;
 }

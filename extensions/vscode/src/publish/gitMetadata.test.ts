@@ -150,6 +150,56 @@ describe.skipIf(!hasGit())("detectGitMetadata", () => {
     expect(meta?.source_commit).toBe(head(repo));
   });
 
+  test("ignores Publisher's own files under .posit", async () => {
+    const { repo, project } = initRepo();
+    // Written during every deploy: the deployment record (untracked on a
+    // first deploy), a staged lockfile, and the temporary R deps file.
+    const deployments = path.join(project, ".posit", "publish", "deployments");
+    fs.mkdirSync(deployments, { recursive: true });
+    fs.writeFileSync(path.join(deployments, "prod.toml"), "id = 'x'\n");
+    fs.writeFileSync(path.join(deployments, "renv.lock"), "{}\n");
+    fs.writeFileSync(
+      path.join(project, ".posit", "__publisher_deps.R"),
+      "library(x)\n",
+    );
+    const meta = await detectGitMetadata(project);
+    expect(meta?.source_commit).toBe(head(repo));
+  });
+
+  test("ignores a modified, committed deployment record", async () => {
+    const { repo, project } = initRepo();
+    const record = path.join(
+      project,
+      ".posit",
+      "publish",
+      "deployments",
+      "p.toml",
+    );
+    fs.mkdirSync(path.dirname(record), { recursive: true });
+    fs.writeFileSync(record, "bundle_id = '1'\n");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "record");
+    fs.writeFileSync(record, "bundle_id = '2'\n");
+    const meta = await detectGitMetadata(project);
+    expect(meta?.source_commit).toBe(head(repo));
+  });
+
+  test("marks the commit dirty when git status fails", async () => {
+    const { repo, project } = initRepo();
+    // A corrupt index breaks `git status` but not `rev-parse` or `log`.
+    fs.writeFileSync(path.join(repo, ".git", "index"), "not an index");
+    const meta = await detectGitMetadata(project);
+    expect(meta?.source_commit).toBe(`${head(repo)}-dirty`);
+    expect(meta?.source_description).toBe("Add the app");
+  });
+
+  test("returns undefined when canceled", async () => {
+    const { project } = initRepo();
+    const controller = new AbortController();
+    controller.abort();
+    expect(await detectGitMetadata(project, controller.signal)).toBeUndefined();
+  });
+
   test("uses an exact tag for a detached HEAD", async () => {
     const { repo, project } = initRepo();
     git(repo, "tag", "v1.0.0");

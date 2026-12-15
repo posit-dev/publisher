@@ -592,17 +592,13 @@ export async function connectPublish({
     // Step 5: Upload bundle. The bundle is streamed from its temp file so it
     // never has to be held in memory. The temp directory is removed in the
     // finally block below, regardless of how publishing ends.
+    const gitMetadata = serverSupportsBundleMetadata(settings.general.version)
+      ? await detectGitMetadata(projectDir, signal)
+      : undefined;
+    await throwIfCanceled();
+
     lastStep = "uploadBundle";
     onProgress({ step: "uploadBundle", status: "start" });
-    onProgress({
-      step: "uploadBundle",
-      status: "log",
-      message: "Uploading files",
-    });
-    const gitMetadata = serverSupportsBundleMetadata(settings.general.version)
-      ? await detectGitMetadata(projectDir)
-      : undefined;
-    let bundleDTO: BundleDTO;
     if (gitMetadata) {
       onProgress({
         step: "uploadBundle",
@@ -610,6 +606,14 @@ export async function connectPublish({
         message: "Including source control metadata",
         data: { ...gitMetadata },
       });
+    }
+    onProgress({
+      step: "uploadBundle",
+      status: "log",
+      message: "Uploading files",
+    });
+    let bundleDTO: BundleDTO;
+    if (gitMetadata) {
       ({ data: bundleDTO } = await api.uploadBundleWithMetadata(
         ContentID(contentId),
         () => {
