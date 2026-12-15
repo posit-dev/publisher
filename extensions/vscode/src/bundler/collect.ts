@@ -321,23 +321,6 @@ async function walkDirectory(
   }
 }
 
-/**
- * Returns a predicate telling whether a file at `relativePath` (relative to
- * the project directory, with forward slashes) would be bundled under
- * `filePatterns`, judging by the patterns alone. Use it for files that aren't
- * on disk; `collectFiles` additionally skips Python virtualenv and renv
- * library directories.
- */
-export function bundledFileMatcher(
-  filePatterns: string[],
-): (relativePath: string) => boolean {
-  const rules = compilePatterns(filePatterns.length > 0 ? filePatterns : ["*"]);
-  return (relativePath) =>
-    getAncestorPaths(relativePath).every(
-      (dir) => shouldInclude(dir, true, rules) !== "exclude",
-    ) && shouldInclude(relativePath, false, rules) === "include";
-}
-
 function isPermissionError(err: unknown): boolean {
   return (
     err instanceof Error &&

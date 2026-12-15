@@ -154,7 +154,6 @@ import { PublisherState } from "src/state";
 import { throttleWithLastPending } from "src/utils/throttle";
 import { showAssociateGUID } from "src/actions/showAssociateGUID";
 import { extensionSettings } from "src/extension";
-import { gitSearchForProject } from "src/utils/gitExtension";
 import { logger } from "src/logging";
 import { openFileInEditor } from "src/commands";
 import {
@@ -625,7 +624,10 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
               existingCreatedAt,
               secrets,
               rPath: r?.rPath,
-              git: gitSearchForProject(absProjectDir),
+              // Don't look for a git repository above the workspace folder.
+              gitSearchRoot: workspace.getWorkspaceFolder(
+                Uri.file(absProjectDir),
+              )?.uri.fsPath,
               positronR: positron.r,
               ensureRenv: (rPath) =>
                 ensureRenvInstalled(rPath, absProjectDir, positron.r, signal),

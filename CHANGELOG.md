@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - When deploying an R project without an `renv.lock`, Publisher checks that the renv package is installed and offers to install it. This check also runs for "Set up renv". (#4512)
-- When you deploy from a git repository to Posit Connect 2025.12.0 or later, Publisher includes the repository URL, branch, commit, and the first line of the commit message with the bundle, so Connect can show which source a deployment came from. The commit has a `-dirty` suffix when the bundle may not match it, such as when a bundled file has uncommitted changes. (#3344)
+- When you deploy from a git repository to Posit Connect 2025.12.0 or later, Publisher includes the repository URL, branch, commit, and the first line of the commit message with the bundle, so Connect can show which source a deployment came from. The commit has a `-dirty` suffix when the project directory has uncommitted changes. (#3344)
 
 ### Changed
 

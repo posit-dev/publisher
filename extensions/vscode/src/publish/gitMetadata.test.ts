@@ -35,20 +35,8 @@ describe("normalizeGitUrl", () => {
     ["org-123@github.com:org/repo.git", "https://github.com/org/repo.git"],
     ["ssh://git@github.com/org/repo.git", "https://github.com/org/repo.git"],
     [
-      "ssh://git@ssh.github.com:443/org/repo.git",
-      "https://github.com/org/repo.git",
-    ],
-    [
       "git@gitlab.com:group/subgroup/repo.git",
       "https://gitlab.com/group/subgroup/repo.git",
-    ],
-    [
-      "ssh://git@altssh.gitlab.com:443/group/repo.git",
-      "https://gitlab.com/group/repo.git",
-    ],
-    [
-      "git@ssh.dev.azure.com:v3/org/project/repo",
-      "https://dev.azure.com/org/project/_git/repo",
     ],
     ["git@bitbucket.org:team/repo.git", "https://bitbucket.org/team/repo.git"],
     [
@@ -146,31 +134,22 @@ describe.skipIf(!hasGit())("detectGitMetadata", () => {
       .trim();
   }
 
+  // Each test's repository is below `tmp`, so that is the default search root.
+  const detect = (project: string, searchRoot = tmp, signal?: AbortSignal) =>
+    detectGitMetadata(project, searchRoot, signal);
+
   test("returns undefined outside a repository", async () => {
-    expect(await detectGitMetadata(tmp, [])).toBeUndefined();
+    expect(await detect(tmp)).toBeUndefined();
   });
 
-  test("ignores a repository above searchRoot", async () => {
+  test("ignores a repository above the search root", async () => {
     const { project } = initRepo();
-    expect(
-      await detectGitMetadata(project, ["app.py"], { searchRoot: project }),
-    ).toBeUndefined();
+    expect(await detect(project, project)).toBeUndefined();
   });
 
-  test("uses a repository rooted at searchRoot", async () => {
+  test("uses a repository rooted at the search root", async () => {
     const { repo, project } = initRepo();
-    const meta = await detectGitMetadata(project, ["app.py"], {
-      searchRoot: repo,
-    });
-    expect(meta?.source_commit).toBe(head(repo));
-  });
-
-  test("uses a repository below searchRoot", async () => {
-    const { repo, project } = initRepo();
-    const meta = await detectGitMetadata(project, ["app.py"], {
-      searchRoot: tmp,
-    });
-    expect(meta?.source_commit).toBe(head(repo));
+    expect((await detect(project, repo))?.source_commit).toBe(head(repo));
   });
 
   test("reads commit, subject, branch, and origin from a subdirectory", async () => {
@@ -182,7 +161,7 @@ describe.skipIf(!hasGit())("detectGitMetadata", () => {
       "origin",
       "https://user:token@github.com/org/repo.git",
     );
-    expect(await detectGitMetadata(project, ["app.py"])).toEqual({
+    expect(await detect(project)).toEqual({
       source: "git",
       source_commit: head(repo),
       source_description: "Add the app",
@@ -191,192 +170,109 @@ describe.skipIf(!hasGit())("detectGitMetadata", () => {
     });
   });
 
-  test("marks the commit dirty when a bundled file is modified", async () => {
+  test("reads the bare branch name when a tag has the same name", async () => {
+    const { repo, project } = initRepo();
+    git(repo, "tag", "main");
+    expect((await detect(project))?.source_branch).toBe("main");
+  });
+
+  test("omits the branch for a detached HEAD", async () => {
+    const { repo, project } = initRepo();
+    git(repo, "checkout", "-q", "--detach");
+    const meta = await detect(project);
+    expect(meta?.source_commit).toBe(head(repo));
+    expect(meta?.source_branch).toBeUndefined();
+  });
+
+  test("marks the commit dirty when a file is modified", async () => {
     const { repo, project } = initRepo();
     fs.writeFileSync(path.join(project, "app.py"), "print('bye')\n");
-    const meta = await detectGitMetadata(project, ["app.py"]);
+    const meta = await detect(project);
     expect(meta?.source_commit).toBe(`${head(repo)}-dirty`);
     expect(meta?.source_repo).toBeUndefined();
   });
 
-  test("marks the commit dirty when a bundled file is modified, with diff.relative set", async () => {
-    const { repo, project } = initRepo();
-    git(repo, "config", "diff.relative", "true");
-    fs.writeFileSync(path.join(project, "app.py"), "print('bye')\n");
-    const meta = await detectGitMetadata(project, ["app.py"]);
-    expect(meta?.source_commit).toBe(`${head(repo)}-dirty`);
-  });
-
-  test("reads the bare branch name when a tag has the same name", async () => {
-    const { repo, project } = initRepo();
-    git(repo, "tag", "main");
-    const meta = await detectGitMetadata(project, ["app.py"]);
-    expect(meta?.source_branch).toBe("main");
-  });
-
-  test("marks the commit dirty when a bundled file is staged", async () => {
+  test("marks the commit dirty when a file is staged", async () => {
     const { repo, project } = initRepo();
     fs.writeFileSync(path.join(project, "app.py"), "print('bye')\n");
     git(repo, "add", ".");
-    const meta = await detectGitMetadata(project, ["app.py"]);
-    expect(meta?.source_commit).toBe(`${head(repo)}-dirty`);
+    expect((await detect(project))?.source_commit).toBe(`${head(repo)}-dirty`);
   });
 
-  test("marks the commit dirty when a bundled file is untracked", async () => {
+  test("marks the commit dirty when a file is untracked", async () => {
     const { repo, project } = initRepo();
     fs.mkdirSync(path.join(project, "sub dir"));
     fs.writeFileSync(path.join(project, "sub dir", "new file.py"), "");
-    const meta = await detectGitMetadata(project, [
-      "app.py",
-      "sub dir/new file.py",
-    ]);
-    expect(meta?.source_commit).toBe(`${head(repo)}-dirty`);
+    expect((await detect(project))?.source_commit).toBe(`${head(repo)}-dirty`);
   });
 
-  test("marks the commit dirty when a bundled file is gitignored", async () => {
+  test("marks the commit dirty when a file is deleted", async () => {
     const { repo, project } = initRepo();
-    fs.writeFileSync(path.join(repo, ".gitignore"), "*.csv\n");
-    git(repo, "add", ".gitignore");
-    git(repo, "commit", "-q", "-m", "ignore");
-    fs.writeFileSync(path.join(project, "data.csv"), "a,b\n");
-    const meta = await detectGitMetadata(project, ["app.py", "data.csv"]);
-    expect(meta?.source_commit).toBe(`${head(repo)}-dirty`);
-  });
-
-  test("marks the commit dirty when a tracked file is deleted", async () => {
-    const { repo, project } = initRepo();
-    fs.writeFileSync(path.join(project, "helper.py"), "");
-    git(repo, "add", ".");
-    git(repo, "commit", "-q", "-m", "helper");
-    fs.rmSync(path.join(project, "helper.py"));
-    const meta = await detectGitMetadata(project, ["app.py"]);
-    expect(meta?.source_commit).toBe(`${head(repo)}-dirty`);
-  });
-
-  test("ignores a deleted file that wouldn't be bundled", async () => {
-    const { repo, project } = initRepo();
-    fs.writeFileSync(path.join(project, "notes.md"), "");
-    git(repo, "add", ".");
-    git(repo, "commit", "-q", "-m", "notes");
-    fs.rmSync(path.join(project, "notes.md"));
-    const meta = await detectGitMetadata(project, ["app.py"], {
-      isBundledPath: (file) => file.endsWith(".py"),
-    });
-    expect(meta?.source_commit).toBe(head(repo));
-  });
-
-  test("marks the commit dirty when a file that would be bundled is deleted", async () => {
-    const { repo, project } = initRepo();
-    fs.mkdirSync(path.join(project, "sub dir"));
-    fs.writeFileSync(path.join(project, "sub dir", "helper.py"), "");
-    git(repo, "add", ".");
-    git(repo, "commit", "-q", "-m", "helper");
-    fs.rmSync(path.join(project, "sub dir", "helper.py"));
-    const checked: string[] = [];
-    const meta = await detectGitMetadata(project, ["app.py"], {
-      isBundledPath: (file) => {
-        checked.push(file);
-        return file.endsWith(".py");
-      },
-    });
-    expect(meta?.source_commit).toBe(`${head(repo)}-dirty`);
-    expect(checked).toEqual(["sub dir/helper.py"]);
-  });
-
-  test("returns undefined when the git executable isn't found", async () => {
-    const { project } = initRepo();
-    expect(
-      await detectGitMetadata(project, ["app.py"], {
-        gitPath: path.join(tmp, "no such git"),
-      }),
-    ).toBeUndefined();
-  });
-
-  test("ignores untracked and modified files left out of the bundle", async () => {
-    const { repo, project } = initRepo();
-    fs.writeFileSync(path.join(project, "notes.md"), "");
-    git(repo, "add", ".");
-    git(repo, "commit", "-q", "-m", "notes");
-    fs.writeFileSync(path.join(project, "notes.md"), "changed");
-    fs.writeFileSync(path.join(project, "scratch.py"), "");
-    const meta = await detectGitMetadata(project, ["app.py"]);
-    expect(meta?.source_commit).toBe(head(repo));
+    fs.rmSync(path.join(project, "app.py"));
+    expect((await detect(project))?.source_commit).toBe(`${head(repo)}-dirty`);
   });
 
   test("ignores changes outside the project directory", async () => {
     const { repo, project } = initRepo();
     fs.writeFileSync(path.join(repo, "elsewhere.txt"), "");
-    fs.writeFileSync(path.join(repo, "app.py"), "");
-    const meta = await detectGitMetadata(project, ["app.py"]);
-    expect(meta?.source_commit).toBe(head(repo));
+    expect((await detect(project))?.source_commit).toBe(head(repo));
   });
 
   test("ignores Publisher's own files under .posit", async () => {
     const { repo, project } = initRepo();
-    // Written during every deploy: the deployment record (untracked on a
-    // first deploy), a staged lockfile, and the temporary R deps file.
-    const deployments = path.join(project, ".posit", "publish", "deployments");
-    fs.mkdirSync(deployments, { recursive: true });
-    fs.writeFileSync(path.join(deployments, "prod.toml"), "id = 'x'\n");
-    fs.writeFileSync(path.join(deployments, "renv.lock"), "{}\n");
-    fs.writeFileSync(
-      path.join(project, ".posit", "__publisher_deps.R"),
-      "library(x)\n",
-    );
-    const meta = await detectGitMetadata(project, [
-      "app.py",
-      ".posit/publish/deployments/renv.lock",
-    ]);
-    expect(meta?.source_commit).toBe(head(repo));
-  });
-
-  test("ignores a modified or deleted, committed deployment record", async () => {
-    const { repo, project } = initRepo();
     const deployments = path.join(project, ".posit", "publish", "deployments");
     fs.mkdirSync(deployments, { recursive: true });
     fs.writeFileSync(path.join(deployments, "p.toml"), "bundle_id = '1'\n");
-    fs.writeFileSync(path.join(deployments, "q.toml"), "bundle_id = '1'\n");
     git(repo, "add", ".");
-    git(repo, "commit", "-q", "-m", "records");
+    git(repo, "commit", "-q", "-m", "record");
     fs.writeFileSync(path.join(deployments, "p.toml"), "bundle_id = '2'\n");
-    fs.rmSync(path.join(deployments, "q.toml"));
-    const meta = await detectGitMetadata(project, ["app.py"]);
-    expect(meta?.source_commit).toBe(head(repo));
+    fs.writeFileSync(path.join(deployments, "renv.lock"), "{}\n");
+    expect((await detect(project))?.source_commit).toBe(head(repo));
   });
 
-  test("marks the commit dirty when git can't list files", async () => {
+  test("marks the commit dirty when git can't report the status", async () => {
     const { repo, project } = initRepo();
-    // A corrupt index breaks `ls-files` but not `rev-parse` or `log`.
+    // A corrupt index breaks `status` but not `rev-parse` or `log`.
     fs.writeFileSync(path.join(repo, ".git", "index"), "not an index");
-    const meta = await detectGitMetadata(project, ["app.py"]);
+    const meta = await detect(project);
     expect(meta?.source_commit).toBe(`${head(repo)}-dirty`);
     expect(meta?.source_description).toBe("Add the app");
+  });
+
+  test("marks the commit dirty when a submodule file is modified", async () => {
+    const { repo, project } = initRepo();
+    const lib = path.join(tmp, "lib repo");
+    fs.mkdirSync(lib);
+    git(lib, "init", "-q", "-b", "main");
+    git(lib, "config", "user.email", "test@example.com");
+    git(lib, "config", "user.name", "Test");
+    git(lib, "config", "commit.gpgsign", "false");
+    fs.writeFileSync(path.join(lib, "util.py"), "x = 1\n");
+    git(lib, "add", ".");
+    git(lib, "commit", "-q", "-m", "util");
+    git(
+      repo,
+      "-c",
+      "protocol.file.allow=always",
+      "submodule",
+      "-q",
+      "add",
+      lib,
+      "my app/lib",
+    );
+    git(repo, "commit", "-q", "-m", "Add lib");
+    expect((await detect(project))?.source_commit).toBe(head(repo));
+
+    git(repo, "config", "diff.ignoreSubmodules", "all");
+    fs.writeFileSync(path.join(project, "lib", "util.py"), "x = 2\n");
+    expect((await detect(project))?.source_commit).toBe(`${head(repo)}-dirty`);
   });
 
   test("returns undefined when canceled", async () => {
     const { project } = initRepo();
     const controller = new AbortController();
     controller.abort();
-    expect(
-      await detectGitMetadata(project, ["app.py"], {
-        signal: controller.signal,
-      }),
-    ).toBeUndefined();
-  });
-
-  test("uses an exact tag for a detached HEAD", async () => {
-    const { repo, project } = initRepo();
-    git(repo, "tag", "v1.0.0");
-    git(repo, "checkout", "-q", "--detach");
-    const meta = await detectGitMetadata(project, ["app.py"]);
-    expect(meta?.source_branch).toBe("v1.0.0");
-  });
-
-  test("uses the only remote when there is no origin", async () => {
-    const { repo, project } = initRepo();
-    git(repo, "remote", "add", "upstream", "git@github.com:org/repo.git");
-    const meta = await detectGitMetadata(project, ["app.py"]);
-    expect(meta?.source_repo).toBe("https://github.com/org/repo.git");
+    expect(await detect(project, tmp, controller.signal)).toBeUndefined();
   });
 
   test.skipIf(!hasSshKeygen())(
@@ -395,59 +291,7 @@ describe.skipIf(!hasGit())("detectGitMetadata", () => {
       git(repo, "config", "gpg.ssh.allowedSignersFile", signers);
       git(repo, "config", "log.showSignature", "true");
       git(repo, "commit", "-q", "-S", "--allow-empty", "-m", "Signed change");
-      const meta = await detectGitMetadata(project, ["app.py"]);
-      expect(meta?.source_description).toBe("Signed change");
+      expect((await detect(project))?.source_description).toBe("Signed change");
     },
   );
-
-  describe("with a submodule in the project", () => {
-    function addSubmodule(repo: string): string {
-      const lib = path.join(tmp, "lib repo");
-      fs.mkdirSync(lib);
-      git(lib, "init", "-q", "-b", "main");
-      git(lib, "config", "user.email", "test@example.com");
-      git(lib, "config", "user.name", "Test");
-      git(lib, "config", "commit.gpgsign", "false");
-      fs.writeFileSync(path.join(lib, "util.py"), "x = 1\n");
-      git(lib, "add", ".");
-      git(lib, "commit", "-q", "-m", "util");
-      git(
-        repo,
-        "-c",
-        "protocol.file.allow=always",
-        "submodule",
-        "-q",
-        "add",
-        lib,
-        "my app/lib",
-      );
-      git(repo, "commit", "-q", "-m", "Add lib");
-      return path.join(repo, "my app", "lib");
-    }
-
-    test("treats files in an unchanged submodule as committed", async () => {
-      const { repo, project } = initRepo();
-      addSubmodule(repo);
-      const meta = await detectGitMetadata(project, ["app.py", "lib/util.py"]);
-      expect(meta?.source_commit).toBe(head(repo));
-    });
-
-    test("marks the commit dirty when a bundled submodule file is modified", async () => {
-      const { repo, project } = initRepo();
-      const lib = addSubmodule(repo);
-      git(repo, "config", "diff.ignoreSubmodules", "all");
-      fs.writeFileSync(path.join(lib, "util.py"), "x = 2\n");
-      const meta = await detectGitMetadata(project, ["app.py", "lib/util.py"]);
-      expect(meta?.source_commit).toBe(`${head(repo)}-dirty`);
-    });
-  });
-
-  test("marks the commit dirty for a bundled file outside the project directory, even if committed", async () => {
-    const { repo, project } = initRepo();
-    fs.writeFileSync(path.join(repo, "renv.lock"), "{}\n");
-    git(repo, "add", ".");
-    git(repo, "commit", "-q", "-m", "lockfile");
-    const meta = await detectGitMetadata(project, ["app.py", "../renv.lock"]);
-    expect(meta?.source_commit).toBe(`${head(repo)}-dirty`);
-  });
 });

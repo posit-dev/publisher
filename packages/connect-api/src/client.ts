@@ -500,6 +500,14 @@ export class ConnectAPI {
    * `checksum` is sent as X-Content-Checksum so token-auth request signing can
    * cover the body without re-reading it.
    *
+   * With `metadata` (bundle metadata such as `source`, `source_repo`,
+   * `source_branch`, `source_commit`, `source_description`; Connect 2025.12.0
+   * or later, so callers should gate on the server version), the body is
+   * instead `multipart/form-data`: an `archive` part streamed from `body`,
+   * then a `metadata` part holding a JSON object of strings. Connect checks
+   * X-Content-Checksum against the archive part, so it is sent only with token
+   * auth, whose request signing needs it, as rsconnect-python does.
+   *
    * `maxRedirects: 0` keeps axios on its native http/https transport, which
    * truly streams the body. The default follow-redirects transport buffers the
    * entire request body in memory (so it can replay it on a redirect), which
@@ -511,71 +519,36 @@ export class ConnectAPI {
     contentLength: number,
     checksum: string,
     signal?: AbortSignal,
+    metadata?: Record<string, string>,
   ): Promise<AxiosResponse<BundleDTO>> {
+    let headers: Record<string, string | number> = {
+      "Content-Type": "application/gzip",
+      "Content-Length": contentLength,
+      "X-Content-Checksum": checksum,
+    };
+    if (metadata) {
+      const { prefix, suffix, contentType } = multipartBundleEnvelope(metadata);
+      const archive = body;
+      // for-await destroys `archive` if the body is destroyed partway through.
+      body = Readable.from(
+        (async function* () {
+          yield prefix;
+          for await (const chunk of archive) {
+            yield chunk;
+          }
+          yield suffix;
+        })(),
+      );
+      headers = {
+        "Content-Type": contentType,
+        "Content-Length": prefix.length + contentLength + suffix.length,
+        ...(this.usesTokenAuth ? { "X-Content-Checksum": checksum } : {}),
+      };
+    }
     return this.client.post<BundleDTO>(
       `/__api__/v1/content/${contentId}/bundles`,
       body,
-      {
-        headers: {
-          "Content-Type": "application/gzip",
-          "Content-Length": contentLength,
-          "X-Content-Checksum": checksum,
-        },
-        maxRedirects: 0,
-        signal,
-      },
-    );
-  }
-
-  /**
-   * Uploads a bundle archive together with bundle metadata (e.g. source
-   * control info: `source`, `source_repo`, `source_branch`, `source_commit`,
-   * `source_description`).
-   * Requires Connect 2025.12.0 or later; callers should gate on the server
-   * version.
-   *
-   * The request body is `multipart/form-data` with an `archive` file part
-   * followed by a `metadata` part holding a JSON object of strings, streamed
-   * around `archive` without buffering it. `checksum` is the base64 MD5 of
-   * the archive, as for `uploadBundle`. It is sent as X-Content-Checksum only
-   * with token auth, whose request signing needs it; otherwise the header is
-   * left out, as rsconnect-python does. The caller owns `archive` and closes it
-   * if the request fails before the body is read; see `uploadBundle` for
-   * `maxRedirects`.
-   */
-  async uploadBundleWithMetadata(
-    contentId: ContentID,
-    archive: Readable,
-    archiveSize: number,
-    checksum: string,
-    metadata: Record<string, string>,
-    signal?: AbortSignal,
-  ): Promise<AxiosResponse<BundleDTO>> {
-    const { prefix, suffix, contentType } = multipartBundleEnvelope(metadata);
-
-    // for-await destroys `archive` if the body is destroyed partway through.
-    const body = Readable.from(
-      (async function* () {
-        yield prefix;
-        for await (const chunk of archive) {
-          yield chunk;
-        }
-        yield suffix;
-      })(),
-    );
-
-    return this.client.post<BundleDTO>(
-      `/__api__/v1/content/${contentId}/bundles`,
-      body,
-      {
-        headers: {
-          "Content-Type": contentType,
-          "Content-Length": prefix.length + archiveSize + suffix.length,
-          ...(this.usesTokenAuth ? { "X-Content-Checksum": checksum } : {}),
-        },
-        maxRedirects: 0,
-        signal,
-      },
+      { headers, maxRedirects: 0, signal },
     );
   }
 

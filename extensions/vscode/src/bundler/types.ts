@@ -135,11 +135,4 @@ export type BundleResult = {
   fileCount: number;
   /** Total uncompressed size of files in bytes */
   totalSize: number;
-  /**
-   * Paths of the files read from the project directory into the bundle,
-   * relative to the project root with forward slashes. Synthetic files and
-   * the generated manifest.json are not included. A path outside the
-   * project directory starts with `../`.
-   */
-  sourceFiles: string[];
 };

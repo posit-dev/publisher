@@ -187,25 +187,6 @@ describe("createBundle", () => {
     expect(Object.keys(original.files)).toHaveLength(0);
   });
 
-  it("lists the project files read into the bundle as sourceFiles", async () => {
-    makeFile("app.py");
-    makeFile("sub dir/helper file.py");
-    makeFile("manifest.json", "{}");
-
-    const result = await createBundle({
-      projectPath: tmpDir,
-      manifest: newManifest(),
-      syntheticFiles: new Map([["requirements.txt", Buffer.from("x\n")]]),
-    });
-
-    // Directories, synthetic files, and the generated manifest.json are not
-    // project files read from disk.
-    expect([...result.sourceFiles].sort()).toEqual([
-      "app.py",
-      "sub dir/helper file.py",
-    ]);
-  });
-
   it("remaps staged renv.lock to bundle root", async () => {
     makeFile("app.R", "library(shiny)");
     makeFile(".posit/publish/deployments/renv.lock", '{"R":{}}');

@@ -148,11 +148,12 @@ export class TypeScriptDirectClient implements ConnectContractClient {
           .createHash("md5")
           .update(bundleData)
           .digest("base64");
-        const { data } = await c.uploadBundleWithMetadata(
+        const { data } = await c.uploadBundle(
           ContentID(params.contentId as string),
           Readable.from(bundleData),
           bundleData.length,
           checksum,
+          undefined,
           params.metadata as Record<string, string>,
         );
         return { bundleId: data.id };

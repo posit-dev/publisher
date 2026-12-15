@@ -29,7 +29,7 @@ import type {
 } from "@posit-dev/connect-api";
 import { AxiosError, AxiosHeaders } from "axios";
 import { SessionExpiredError } from "@posit-dev/connect-api";
-import { generateRequirementsWithSource } from "../interpreters/pythonDependencySources";
+import { generateRequirements } from "../interpreters/pythonDependencySources";
 
 // The bundler mock backs each bundle with a real temp dir. rm is mocked, so
 // connectPublish never actually deletes it — the afterEach sweep below is the
@@ -137,7 +137,6 @@ vi.mock("../bundler/bundler", () => ({
       },
       fileCount: 1,
       totalSize: 100,
-      sourceFiles: ["app.py"],
     };
   }),
 }));
@@ -196,7 +195,7 @@ vi.mock("../utils/fsUtils", async () => {
 
 // Mock dependency source generation (pylock.toml / uv.lock / pyproject.toml fallback)
 vi.mock("../interpreters/pythonDependencySources", () => ({
-  generateRequirementsWithSource: vi.fn(() => Promise.resolve(null)),
+  generateRequirements: vi.fn(() => Promise.resolve(null)),
 }));
 
 // Mock TOML stringify — pass through to allow content inspection
@@ -415,7 +414,6 @@ function makeMockApi(): ConnectAPI {
     createDeployment: vi.fn().mockResolvedValue({ data: TEST_CONTENT }),
     updateDeployment: vi.fn().mockResolvedValue(undefined),
     uploadBundle: vi.fn().mockResolvedValue({ data: TEST_BUNDLE }),
-    uploadBundleWithMetadata: vi.fn().mockResolvedValue({ data: TEST_BUNDLE }),
     deployBundle: vi.fn().mockResolvedValue({ data: TEST_DEPLOY_OUTPUT }),
     waitForTask: vi.fn().mockResolvedValue(TEST_TASK),
     validateDeployment: vi.fn().mockResolvedValue(undefined),
@@ -542,6 +540,7 @@ describe("connectPublish", () => {
       bundle.bundleSize,
       bundle.bundleChecksum,
       undefined, // signal
+      undefined, // metadata
     );
   });
 
@@ -561,67 +560,28 @@ describe("connectPublish", () => {
       const settings = makeSettings();
       settings.general.version = version;
       vi.mocked(api.getSettings).mockResolvedValue(settings);
-      return makeOptions({ git: {}, ...overrides, api });
+      return makeOptions({ gitSearchRoot: "/projects", ...overrides, api });
     }
-
-    test("checks the file a generated requirements.txt was made from", async () => {
-      const { detectGitMetadata } = await import("./gitMetadata");
-      const { fileExistsAt } = await import("../utils/fsUtils");
-      vi.mocked(fileExistsAt).mockResolvedValue(false);
-      try {
-        vi.mocked(generateRequirementsWithSource).mockResolvedValueOnce({
-          requirements: ["flask==3.0.2"],
-          sourceFile: "uv.lock",
-        });
-        const config = makeConfig({
-          files: ["app.py", "requirements.txt"],
-          python: {
-            version: "3.11.0",
-            packageFile: "requirements.txt",
-            packageManager: "pip",
-          },
-        });
-        await connectPublish(optsWithServerVersion("2025.12.0", { config }));
-        expect(detectGitMetadata).toHaveBeenCalledWith(
-          "/projects/myapp",
-          ["app.py", "uv.lock"],
-          expect.objectContaining({ signal: undefined }),
-        );
-      } finally {
-        vi.mocked(fileExistsAt).mockResolvedValue(true);
-      }
-    });
 
     test("uploads git metadata to Connect 2025.12.0+", async () => {
       const { detectGitMetadata } = await import("./gitMetadata");
       vi.mocked(detectGitMetadata).mockResolvedValueOnce(GIT_METADATA);
-      const opts = optsWithServerVersion("2025.12.0", {
-        git: { gitPath: "/usr/local/bin/git", searchRoot: "/projects" },
-      });
+      const opts = optsWithServerVersion("2025.12.0");
       await connectPublish(opts);
 
       const bundle = await firstBundleResult();
       expect(detectGitMetadata).toHaveBeenCalledWith(
         "/projects/myapp",
-        ["app.py"],
-        expect.objectContaining({
-          gitPath: "/usr/local/bin/git",
-          searchRoot: "/projects",
-        }),
+        "/projects",
+        undefined,
       );
-      const isBundledPath =
-        vi.mocked(detectGitMetadata).mock.calls[0]?.[2]?.isBundledPath;
-      // Deletions are judged by the configuration's `files`.
-      expect(isBundledPath?.("app.py")).toBe(true);
-      expect(isBundledPath?.("notes.md")).toBe(false);
-      expect(opts.api.uploadBundle).not.toHaveBeenCalled();
-      expect(opts.api.uploadBundleWithMetadata).toHaveBeenCalledWith(
+      expect(opts.api.uploadBundle).toHaveBeenCalledWith(
         expect.anything(),
         expect.anything(),
         bundle.bundleSize,
         bundle.bundleChecksum,
-        GIT_METADATA,
         undefined,
+        GIT_METADATA,
       );
       const events = vi
         .mocked(opts.onProgress)
@@ -629,50 +589,7 @@ describe("connectPublish", () => {
         .filter((e) => e.message === "Including source control metadata");
       expect(events).toHaveLength(1);
       expect(events[0]?.data).toEqual(GIT_METADATA);
-      expect(
-        vi
-          .mocked(opts.onProgress)
-          .mock.calls.some(
-            ([e]) => e.message === "Reading source control metadata",
-          ),
-      ).toBe(true);
     });
-
-    test.each([[400], [422]])(
-      "retries without metadata when Connect rejects it with a %i",
-      async (status) => {
-        const { detectGitMetadata } = await import("./gitMetadata");
-        vi.mocked(detectGitMetadata).mockResolvedValueOnce(GIT_METADATA);
-        const opts = optsWithServerVersion("2025.12.0");
-        vi.mocked(opts.api.uploadBundleWithMetadata).mockRejectedValueOnce(
-          axiosError(status, { error: "bad metadata" }),
-        );
-        await connectPublish(opts);
-
-        expect(opts.api.uploadBundleWithMetadata).toHaveBeenCalledOnce();
-        expect(opts.api.uploadBundle).toHaveBeenCalledOnce();
-        // The retry reads the bundle from a new stream.
-        const firstStream = vi.mocked(opts.api.uploadBundleWithMetadata).mock
-          .calls[0]?.[1];
-        const retryStream = vi.mocked(opts.api.uploadBundle).mock.calls[0]?.[1];
-        expect(retryStream).not.toBe(firstStream);
-        expect(firstStream?.destroyed).toBe(true);
-      },
-    );
-
-    test.each([[401], [403], [404], [409], [413], [429], [500]])(
-      "doesn't retry without metadata after a %i",
-      async (status) => {
-        const { detectGitMetadata } = await import("./gitMetadata");
-        vi.mocked(detectGitMetadata).mockResolvedValueOnce(GIT_METADATA);
-        const opts = optsWithServerVersion("2025.12.0");
-        vi.mocked(opts.api.uploadBundleWithMetadata).mockRejectedValueOnce(
-          axiosError(status, {}),
-        );
-        await expect(connectPublish(opts)).rejects.toThrow();
-        expect(opts.api.uploadBundle).not.toHaveBeenCalled();
-      },
-    );
 
     test("cancel during git detection stops before the upload", async () => {
       const { detectGitMetadata } = await import("./gitMetadata");
@@ -687,42 +604,40 @@ describe("connectPublish", () => {
       await expect(connectPublish(opts)).rejects.toThrow(CanceledError);
       expect(detectGitMetadata).toHaveBeenCalledWith(
         "/projects/myapp",
-        ["app.py"],
-        expect.objectContaining({ signal: controller.signal }),
+        "/projects",
+        controller.signal,
       );
       expect(opts.api.uploadBundle).not.toHaveBeenCalled();
-      expect(opts.api.uploadBundleWithMetadata).not.toHaveBeenCalled();
-      // Detection is shown as part of the upload step.
-      expect(progressSteps(vi.mocked(opts.onProgress))).toContainEqual({
-        step: "uploadBundle",
-        status: "start",
-      });
     });
 
     test("plain upload when not in a git repo", async () => {
       const opts = optsWithServerVersion("2026.01.0");
       await connectPublish(opts);
-      expect(opts.api.uploadBundle).toHaveBeenCalledOnce();
-      expect(opts.api.uploadBundleWithMetadata).not.toHaveBeenCalled();
+      expect(opts.api.uploadBundle).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        undefined,
+        undefined,
+      );
     });
 
-    test("skips git detection without a place to look for a repository", async () => {
+    test("skips git detection without a search root", async () => {
       const { detectGitMetadata } = await import("./gitMetadata");
-      const opts = optsWithServerVersion("2025.12.0", { git: undefined });
+      const opts = optsWithServerVersion("2025.12.0", {
+        gitSearchRoot: undefined,
+      });
       await connectPublish(opts);
       expect(detectGitMetadata).not.toHaveBeenCalled();
-      expect(opts.api.uploadBundle).toHaveBeenCalledOnce();
     });
 
     test.each([["2025.11.0"], [""], [undefined]])(
       "skips git detection for server version %j",
       async (version) => {
         const { detectGitMetadata } = await import("./gitMetadata");
-        const opts = optsWithServerVersion(version);
-        await connectPublish(opts);
+        await connectPublish(optsWithServerVersion(version));
         expect(detectGitMetadata).not.toHaveBeenCalled();
-        expect(opts.api.uploadBundle).toHaveBeenCalledOnce();
-        expect(opts.api.uploadBundleWithMetadata).not.toHaveBeenCalled();
       },
     );
   });
@@ -2599,10 +2514,10 @@ describe("connectPublish — generated requirements from lockfiles", () => {
   });
 
   test("succeeds when requirements file missing but lockfile generation works", async () => {
-    vi.mocked(generateRequirementsWithSource).mockResolvedValueOnce({
-      requirements: ["flask==3.0.2", "urllib3==2.1.0"],
-      sourceFile: "uv.lock",
-    });
+    vi.mocked(generateRequirements).mockResolvedValueOnce([
+      "flask==3.0.2",
+      "urllib3==2.1.0",
+    ]);
 
     const config = makeConfig({
       files: ["app.py", "requirements.txt"],
@@ -2618,7 +2533,7 @@ describe("connectPublish — generated requirements from lockfiles", () => {
   });
 
   test("still rejects when requirements file missing and no lockfile source", async () => {
-    vi.mocked(generateRequirementsWithSource).mockResolvedValueOnce(null);
+    vi.mocked(generateRequirements).mockResolvedValueOnce(null);
 
     const config = makeConfig({
       python: {
@@ -2635,10 +2550,10 @@ describe("connectPublish — generated requirements from lockfiles", () => {
   });
 
   test("uses generated requirements for deployment record", async () => {
-    vi.mocked(generateRequirementsWithSource).mockResolvedValueOnce({
-      requirements: ["flask==3.0.2", "urllib3==2.1.0"],
-      sourceFile: "uv.lock",
-    });
+    vi.mocked(generateRequirements).mockResolvedValueOnce([
+      "flask==3.0.2",
+      "urllib3==2.1.0",
+    ]);
 
     const config = makeConfig({
       files: ["app.py", "requirements.txt"],
@@ -2661,10 +2576,7 @@ describe("connectPublish — generated requirements from lockfiles", () => {
   });
 
   test("passes synthetic files to bundler when generating", async () => {
-    vi.mocked(generateRequirementsWithSource).mockResolvedValueOnce({
-      requirements: ["flask==3.0.2"],
-      sourceFile: "uv.lock",
-    });
+    vi.mocked(generateRequirements).mockResolvedValueOnce(["flask==3.0.2"]);
 
     const config = makeConfig({
       files: ["app.py", "requirements.txt"],
@@ -2687,10 +2599,7 @@ describe("connectPublish — generated requirements from lockfiles", () => {
   });
 
   test("patches manifest package_file when generating from lockfiles", async () => {
-    vi.mocked(generateRequirementsWithSource).mockResolvedValueOnce({
-      requirements: ["flask==3.0.2"],
-      sourceFile: "uv.lock",
-    });
+    vi.mocked(generateRequirements).mockResolvedValueOnce(["flask==3.0.2"]);
 
     // When no requirements.txt exists, the interpreter sets packageFile to "".
     // The manifest is built before preflight, so it initially gets package_file: "".
@@ -2729,7 +2638,7 @@ describe("connectPublish — generated requirements from lockfiles", () => {
     const opts = makeOptions({ config });
 
     await connectPublish(opts);
-    expect(generateRequirementsWithSource).not.toHaveBeenCalled();
+    expect(generateRequirements).not.toHaveBeenCalled();
   });
 
   test("does not fall back for non-default package files", async () => {
@@ -2745,7 +2654,7 @@ describe("connectPublish — generated requirements from lockfiles", () => {
     await expect(connectPublish(opts)).rejects.toThrow(
       "Missing dependency file requirements-dev.txt",
     );
-    expect(generateRequirementsWithSource).not.toHaveBeenCalled();
+    expect(generateRequirements).not.toHaveBeenCalled();
   });
 });
 

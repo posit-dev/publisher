@@ -1054,7 +1054,7 @@ describe("uploadBundle", () => {
 });
 
 // ---------------------------------------------------------------------------
-// uploadBundleWithMetadata
+// uploadBundle with metadata
 // ---------------------------------------------------------------------------
 
 async function readAll(stream: Readable): Promise<Buffer> {
@@ -1094,7 +1094,7 @@ describe("multipartBundleEnvelope", () => {
   });
 });
 
-describe("uploadBundleWithMetadata", () => {
+describe("uploadBundle with metadata", () => {
   const contentId = ContentID("content-123");
   const archiveBytes = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x01]);
   const archiveChecksum = crypto
@@ -1108,11 +1108,12 @@ describe("uploadBundleWithMetadata", () => {
     const metadata = { source: "git", source_branch: "main" };
 
     const client = createClient();
-    const { data } = await client.uploadBundleWithMetadata(
+    const { data } = await client.uploadBundle(
       contentId,
       Readable.from([archiveBytes]),
       archiveBytes.length,
       archiveChecksum,
+      undefined,
       metadata,
     );
 
@@ -1135,11 +1136,12 @@ describe("uploadBundleWithMetadata", () => {
   it("sends no X-Content-Checksum with API key auth", async () => {
     mockRequest.mockResolvedValue(jsonResponse({ id: "b" }));
     const client = createClient();
-    await client.uploadBundleWithMetadata(
+    await client.uploadBundle(
       contentId,
       Readable.from([archiveBytes]),
       archiveBytes.length,
       archiveChecksum,
+      undefined,
       { source: "git" },
     );
     const call = mockRequest.mock.calls[0][0];
@@ -1154,30 +1156,17 @@ describe("uploadBundleWithMetadata", () => {
       token: "Tabc123",
       privateKey: privateKeyBase64,
     });
-    await client.uploadBundleWithMetadata(
+    await client.uploadBundle(
       contentId,
       Readable.from([archiveBytes]),
       archiveBytes.length,
       archiveChecksum,
+      undefined,
       { source: "git" },
     );
     const config = mockRequest.mock.calls[0][0] as Record<string, unknown>;
     const signedHeaders = config._signedHeaders as Record<string, string>;
     expect(signedHeaders["X-Content-Checksum"]).toBe(archiveChecksum);
-  });
-
-  it("throws on non-2xx", async () => {
-    mockRequest.mockResolvedValue(textResponse("bad", 400, "Bad Request"));
-    const client = createClient();
-    await expect(
-      client.uploadBundleWithMetadata(
-        contentId,
-        Readable.from([archiveBytes]),
-        archiveBytes.length,
-        archiveChecksum,
-        { source: "git" },
-      ),
-    ).rejects.toThrow();
   });
 });
 

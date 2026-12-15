@@ -45,32 +45,19 @@ When you deploy from a git repository to Posit Connect 2025.12.0 or later,
 Posit Publisher sends these details with the bundle, so Connect can show which
 source a deployment came from:
 
-- The repository URL, from the `origin` remote, or from the only remote if
-  there is just one. Any credentials in the URL are removed, and SSH addresses
-  are converted to the matching `https` web address.
-- The branch, or for a detached `HEAD`, a tag pointing at the commit.
+- The repository URL, from the `origin` remote. Any credentials in the URL
+  are removed, and SSH addresses are converted to the matching `https` web
+  address.
+- The branch.
 - The commit, and the first line of its message.
 
-The commit has a `-dirty` suffix when the bundle may not match it:
+The commit has a `-dirty` suffix when any file in the project directory has
+uncommitted changes, or is untracked. Changes to Posit Publisher's own files in
+`.posit/` don't count.
 
-- a file in the bundle, including a file in a submodule, has uncommitted
-  changes, or is untracked or ignored by git
-- the file a generated `requirements.txt` was made from (`pylock.toml`,
-  `uv.lock`, or `pyproject.toml`) has uncommitted changes
-- a committed file that the configuration's `files` would include has been
-  deleted
-
-Changes to files left out of the bundle, and to Posit Publisher's own files in
-`.posit/`, don't count.
-
-Posit Publisher uses the repository that the editor's Source Control view has
-open for the project, and the same `git` executable. Without one, it looks for
-a repository in the workspace folder that holds the project, but not in the
-folders above it unless the `git.openRepositoryInParentFolders` setting is
-`always`. It then runs the `git` set in the `git.path` setting, if any, or
-else the `git` on your `PATH`. If `git` isn't installed, no repository is
-found, or the project is outside the workspace, the deployment proceeds
-without these details.
+Posit Publisher runs the `git` on your `PATH`, and only uses a repository at or
+below the workspace folder that holds the project. If `git` isn't installed or
+no such repository is found, the deployment proceeds without these details.
 
 ## Without source control
 
