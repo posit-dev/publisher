@@ -28,6 +28,7 @@ import {
   readPackageJson,
 } from "../inspect/nodejs/packageJson";
 
+import { bundledFileMatcher } from "../bundler/collect";
 import { readPythonRequirements } from "./dependencies";
 import { detectGitMetadata, serverSupportsBundleMetadata } from "./gitMetadata";
 import {
@@ -84,6 +85,9 @@ export type ConnectPublishOptions = {
   secrets?: Record<string, string>;
   /** Path to the R executable, if available. */
   rPath?: string;
+  /** The git executable for reading source control metadata; defaults to
+   * `git` on the PATH. */
+  gitPath?: string;
   /** Positron IDE R settings (for repo URL computation). */
   positronR?: PositronRSettings;
   /** Publisher version string. */
@@ -110,6 +114,7 @@ export async function connectPublish({
   existingCreatedAt,
   secrets,
   rPath,
+  gitPath,
   positronR,
   clientVersion,
   onProgress,
@@ -605,7 +610,11 @@ export async function connectPublish({
           generatedRequirements
             ? [...sourceFiles, generatedRequirements.sourceFile]
             : sourceFiles,
-          signal,
+          {
+            isBundledPath: bundledFileMatcher(config.files ?? []),
+            gitPath,
+            signal,
+          },
         )
       : undefined;
     await throwIfCanceled();

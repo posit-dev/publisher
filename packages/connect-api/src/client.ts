@@ -180,8 +180,9 @@ export class ConnectAPI {
         // Extract the path from the url (which is relative to baseURL)
         const path = reqConfig.url ?? "/";
 
-        // The signature covers a base64 MD5 of the exact bytes Connect
-        // receives. Streamed bodies (large bundle uploads) can't be hashed
+        // The signature covers a base64 MD5 of the request body; for a
+        // multipart bundle upload, Connect checks it against the archive
+        // part alone. Streamed bodies (large bundle uploads) can't be hashed
         // here, so the caller must precompute the checksum and pass it as the
         // X-Content-Checksum header; we sign that value. For in-memory bodies
         // we hash directly — using raw bytes for Buffer/Uint8Array (bundle

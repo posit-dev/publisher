@@ -215,6 +215,45 @@ describe.skipIf(!hasGit())("detectGitMetadata", () => {
     expect(meta?.source_commit).toBe(`${head(repo)}-dirty`);
   });
 
+  test("ignores a deleted file that wouldn't be bundled", async () => {
+    const { repo, project } = initRepo();
+    fs.writeFileSync(path.join(project, "notes.md"), "");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "notes");
+    fs.rmSync(path.join(project, "notes.md"));
+    const meta = await detectGitMetadata(project, ["app.py"], {
+      isBundledPath: (file) => file.endsWith(".py"),
+    });
+    expect(meta?.source_commit).toBe(head(repo));
+  });
+
+  test("marks the commit dirty when a file that would be bundled is deleted", async () => {
+    const { repo, project } = initRepo();
+    fs.mkdirSync(path.join(project, "sub dir"));
+    fs.writeFileSync(path.join(project, "sub dir", "helper.py"), "");
+    git(repo, "add", ".");
+    git(repo, "commit", "-q", "-m", "helper");
+    fs.rmSync(path.join(project, "sub dir", "helper.py"));
+    const checked: string[] = [];
+    const meta = await detectGitMetadata(project, ["app.py"], {
+      isBundledPath: (file) => {
+        checked.push(file);
+        return file.endsWith(".py");
+      },
+    });
+    expect(meta?.source_commit).toBe(`${head(repo)}-dirty`);
+    expect(checked).toEqual(["sub dir/helper.py"]);
+  });
+
+  test("returns undefined when the git executable isn't found", async () => {
+    const { project } = initRepo();
+    expect(
+      await detectGitMetadata(project, ["app.py"], {
+        gitPath: path.join(tmp, "no such git"),
+      }),
+    ).toBeUndefined();
+  });
+
   test("ignores untracked and modified files left out of the bundle", async () => {
     const { repo, project } = initRepo();
     fs.writeFileSync(path.join(project, "notes.md"), "");
@@ -281,7 +320,9 @@ describe.skipIf(!hasGit())("detectGitMetadata", () => {
     const controller = new AbortController();
     controller.abort();
     expect(
-      await detectGitMetadata(project, ["app.py"], controller.signal),
+      await detectGitMetadata(project, ["app.py"], {
+        signal: controller.signal,
+      }),
     ).toBeUndefined();
   });
 

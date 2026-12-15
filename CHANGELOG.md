@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- When you deploy from a git repository to Posit Connect 2025.12.0 or later, Publisher includes the repository URL, branch, commit, and the first line of the commit message with the bundle, so Connect can show which source a deployment came from. The commit is marked with a `-dirty` suffix if any file in the bundle (including files in submodules, and the file a generated `requirements.txt` was made from) is uncommitted, untracked, or ignored by git, or if a committed file in the project directory has been deleted. Changes to files left out of the bundle and to Publisher's own files in `.posit/` don't count. The repository URL comes from the `origin` remote, or from the only remote if there is just one, with any embedded credentials removed; SSH addresses are converted to the matching `https` web address. If `git` isn't installed or the project isn't in a repository, the deployment proceeds without this information. (#3344)
+- When you deploy from a git repository to Posit Connect 2025.12.0 or later, Publisher includes the repository URL, branch, commit, and the first line of the commit message with the bundle, so Connect can show which source a deployment came from. The commit has a `-dirty` suffix when the bundle may not match it, such as when a bundled file has uncommitted changes. (#3344)
 
 ## [2.14.0]
 

@@ -22,44 +22,78 @@ export type GitMetadata = {
 /** Runs git with the given arguments; undefined on any failure. */
 type Git = (args: string[]) => Promise<string | undefined>;
 
-const GIT_TIMEOUT_MS = 5000;
+/** Time allowed for all of detection, so a slow git can't hold up a deploy. */
+const GIT_TIME_LIMIT_MS = 10_000;
 // File listings can be large in a big project; running out of buffer must
 // not be mistaken for an empty listing.
 const GIT_MAX_BUFFER = 16 * 1024 * 1024;
 
+export type DetectGitMetadataOptions = {
+  /**
+   * Whether a project file that isn't on disk would have been bundled, so
+   * that deleting it changes the bundle. Without it, deleting any committed
+   * file in the project directory marks the commit dirty.
+   */
+  isBundledPath?: (relativePath: string) => boolean;
+  /** The git executable; defaults to `git` on the PATH. */
+  gitPath?: string;
+  signal?: AbortSignal;
+};
+
 /**
- * Runs git in `cwd`; resolves to its raw stdout, or undefined on any failure
- * (including timeout, output overflow, and cancellation via `signal`).
+ * Returns a function that runs git in `cwd` and resolves to its raw stdout,
+ * or undefined on any failure (including running out of output buffer,
+ * passing the shared time limit, and cancellation via `signal`).
  */
-function runGit(
+function gitRunner(
   cwd: string,
-  args: string[],
-  signal?: AbortSignal,
-): Promise<string | undefined> {
-  return new Promise((resolve) => {
-    execFile(
-      "git",
-      args,
-      {
-        cwd,
-        timeout: GIT_TIMEOUT_MS,
-        maxBuffer: GIT_MAX_BUFFER,
-        windowsHide: true,
-        signal,
-      },
-      (err, stdout) => {
-        if (err?.killed && !signal?.aborted) {
-          // A slow git in a large repository would otherwise leave no trace
-          // of why, for example, the commit was marked dirty.
-          logger.info(
-            `git ${args[0]} timed out after ${GIT_TIMEOUT_MS / 1000}s; ` +
-              `continuing without its result`,
-          );
-        }
-        resolve(err ? undefined : stdout);
-      },
-    );
-  });
+  gitPath: string,
+  signal: AbortSignal | undefined,
+): Git {
+  const deadline = AbortSignal.timeout(GIT_TIME_LIMIT_MS);
+  const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
+  let reportedDeadline = false;
+  return (args) =>
+    new Promise((resolve) => {
+      execFile(
+        gitPath,
+        // Don't take the index lock to refresh it, which could make a git
+        // command the user runs meanwhile fail.
+        ["--no-optional-locks", ...args],
+        {
+          cwd,
+          maxBuffer: GIT_MAX_BUFFER,
+          windowsHide: true,
+          signal: combined,
+        },
+        (err, stdout) => {
+          // Leave a trace of why, for example, the commit was marked dirty.
+          if (
+            err &&
+            "code" in err &&
+            err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+          ) {
+            logger.info(
+              `git ${args[0]} printed more than ` +
+                `${GIT_MAX_BUFFER / (1024 * 1024)} MB; ` +
+                `continuing without its result`,
+            );
+          } else if (
+            err &&
+            deadline.aborted &&
+            !signal?.aborted &&
+            !reportedDeadline
+          ) {
+            reportedDeadline = true;
+            logger.info(
+              `git took longer than ${GIT_TIME_LIMIT_MS / 1000}s; ` +
+                `continuing without its results`,
+            );
+          }
+          resolve(err ? undefined : stdout);
+        },
+      );
+    });
 }
 
 /**
@@ -75,9 +109,9 @@ function runGit(
 export async function detectGitMetadata(
   projectDir: string,
   bundledFiles: readonly string[],
-  signal?: AbortSignal,
+  options: DetectGitMetadataOptions = {},
 ): Promise<GitMetadata | undefined> {
-  const git: Git = (args) => runGit(projectDir, args, signal);
+  const git = gitRunner(projectDir, options.gitPath ?? "git", options.signal);
   const gitLine: Git = async (args) => (await git(args))?.trim();
 
   if ((await git(["rev-parse", "--git-dir"])) === undefined) {
@@ -90,7 +124,7 @@ export async function detectGitMetadata(
     // With log.showSignature set, git prints the signature check of a signed
     // commit ahead of the formatted subject.
     gitLine(["log", "-1", "--no-show-signature", "--format=%s"]),
-    bundleDiffersFromHead(git, bundledFiles),
+    bundleDiffersFromHead(git, bundledFiles, options.isBundledPath),
     detectBranch(gitLine),
     detectRemoteUrl(gitLine),
   ]);
@@ -140,18 +174,24 @@ function hasFileOrParent(paths: ReadonlySet<string>, file: string): boolean {
 /**
  * Whether the bundle may differ from the HEAD commit: true when a bundled
  * file is not tracked by git (untracked or ignored) or differs from HEAD
- * (staged or not), or when a tracked file in the project directory has been
- * deleted, since the bundle can't contain it. Files in submodules count as
- * tracked, and as changed when their submodule differs from the commit
- * recorded in HEAD. Files changed but left out of the bundle don't count.
- * Neither do files under `.posit/`, where Publisher writes its own state
- * (configuration, deployment records, staged lockfiles) during the deploy.
- * If git can't answer, the bundle can't be shown to match, so this returns
- * true; that includes a bundled file outside the repository.
+ * (staged or not), or when a tracked file that `isBundledPath` says would
+ * be bundled has been deleted, since the bundle can't contain it. Files in
+ * submodules count as tracked, and as changed when their submodule differs
+ * from the commit recorded in HEAD. Files changed but left out of the bundle
+ * don't count. Neither do files under `.posit/`, where Publisher writes its
+ * own state (configuration, deployment records, staged lockfiles) during the
+ * deploy. If git can't answer, the bundle can't be shown to match, so this
+ * returns true; that includes a bundled file outside the repository.
+ *
+ * git compares a tracked symlink by its target path, not the contents of
+ * the file it points to, so a changed file reached through a committed
+ * symlink isn't detected. Files bundled from a symlinked directory aren't
+ * tracked under that path and always count as uncommitted.
  */
 async function bundleDiffersFromHead(
   git: Git,
   bundledFiles: readonly string[],
+  isBundledPath: (relativePath: string) => boolean = () => true,
 ): Promise<boolean> {
   const files = bundledFiles.filter((file) => !isPublisherPath(file));
   // Bundled files outside the project directory (such as an R lockfile
@@ -182,23 +222,32 @@ async function bundleDiffersFromHead(
     return true;
   }
 
+  // Only the trailing newline: directory names may end in spaces.
+  const projectPrefix = prefix.replace(/\n$/, "");
   const trackedFiles = new Set(splitNul(tracked));
   const changedPaths = new Set<string>();
   // --name-status -z output alternates status letter and path.
   const fields = splitNul(changes);
   for (let i = 0; i + 1 < fields.length; i += 2) {
     const [status, file] = [fields[i], fields[i + 1]];
+    if (!file) {
+      continue;
+    }
     if (status === "D") {
-      logger.debug(`Tracked file deleted: ${file}; marking commit as dirty`);
-      return true;
+      // A deleted file outside the project directory was named in the
+      // pathspec only because it is bundled.
+      const deletionCounts =
+        !file.startsWith(projectPrefix) ||
+        isBundledPath(file.slice(projectPrefix.length));
+      if (deletionCounts) {
+        logger.debug(`Tracked file deleted: ${file}; marking commit as dirty`);
+        return true;
+      }
+      continue;
     }
-    if (file) {
-      changedPaths.add(file);
-    }
+    changedPaths.add(file);
   }
 
-  // Only the trailing newline: directory names may end in spaces.
-  const projectPrefix = prefix.replace(/\n$/, "");
   const differing = files.find((file) => {
     const repoPath = path.posix.normalize(projectPrefix + file);
     return (
