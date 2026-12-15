@@ -2,7 +2,7 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import { isAxiosError } from "axios";
+import { AxiosError, AxiosResponse, isAxiosError } from "axios";
 
 import {
   ConnectAPI,
@@ -532,6 +532,7 @@ export async function connectPublish({
       bundleChecksum,
       manifest: finalManifest,
       sourceFiles,
+      filePatterns,
     } = await buildBundleArchive(
       projectDir,
       config,
@@ -616,7 +617,7 @@ export async function connectPublish({
             ? [...sourceFiles, generatedRequirements.sourceFile]
             : sourceFiles,
           {
-            isBundledPath: bundledFileMatcher(config.files ?? []),
+            isBundledPath: bundledFileMatcher(filePatterns),
             gitPath,
             signal,
           },
@@ -636,23 +637,48 @@ export async function connectPublish({
       status: "log",
       message: "Uploading files",
     });
-    bundleReadStream = fs.createReadStream(bundlePath);
+    // Opens a new stream on the bundle file, closing any earlier one.
+    const openBundle = (): fs.ReadStream => {
+      bundleReadStream?.destroy();
+      bundleReadStream = fs.createReadStream(bundlePath);
+      return bundleReadStream;
+    };
+    const uploadContentId = ContentID(contentId);
+    const uploadPlain = () =>
+      api.uploadBundle(
+        uploadContentId,
+        openBundle(),
+        bundleSize,
+        bundleChecksum,
+        signal,
+      );
     const { data: bundleDTO } = gitMetadata
-      ? await api.uploadBundleWithMetadata(
-          ContentID(contentId),
-          bundleReadStream,
-          bundleSize,
-          bundleChecksum,
-          gitMetadata,
-          signal,
-        )
-      : await api.uploadBundle(
-          ContentID(contentId),
-          bundleReadStream,
-          bundleSize,
-          bundleChecksum,
-          signal,
-        );
+      ? await api
+          .uploadBundleWithMetadata(
+            uploadContentId,
+            openBundle(),
+            bundleSize,
+            bundleChecksum,
+            gitMetadata,
+            signal,
+          )
+          .catch((err: unknown) => {
+            if (!isBundleMetadataRejection(err)) {
+              throw err;
+            }
+            // The metadata is informational; don't let it block the deploy.
+            logger.warn(
+              `Connect rejected the bundle upload with source control ` +
+                `metadata (${err.response.status}); retrying without it`,
+            );
+            onProgress({
+              step: "uploadBundle",
+              status: "log",
+              message: "Uploading files without source control metadata",
+            });
+            return uploadPlain();
+          })
+      : await uploadPlain();
     const bundleId = BundleID(bundleDTO.id);
     record.bundleId = bundleDTO.id;
     record.bundleUrl = getBundleUrl(serverUrl, contentId, bundleDTO.id);
@@ -942,6 +968,21 @@ function connectErrorText(data: unknown): string | undefined {
     typeof data.error === "string"
     ? data.error
     : undefined;
+}
+
+/**
+ * Whether a failed bundle upload with metadata could succeed without it:
+ * a client error other than one about credentials, permission, or a missing
+ * content item, which would fail the plain upload too.
+ */
+function isBundleMetadataRejection(
+  err: unknown,
+): err is AxiosError & { response: AxiosResponse } {
+  if (!isAxiosError(err) || !err.response) {
+    return false;
+  }
+  const { status } = err.response;
+  return status >= 400 && status < 500 && ![401, 403, 404].includes(status);
 }
 
 /** Builds the warning shown when the vanity URL step fails. */

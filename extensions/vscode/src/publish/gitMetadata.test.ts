@@ -176,6 +176,21 @@ describe.skipIf(!hasGit())("detectGitMetadata", () => {
     expect(meta?.source_repo).toBeUndefined();
   });
 
+  test("marks the commit dirty when a bundled file is modified, with diff.relative set", async () => {
+    const { repo, project } = initRepo();
+    git(repo, "config", "diff.relative", "true");
+    fs.writeFileSync(path.join(project, "app.py"), "print('bye')\n");
+    const meta = await detectGitMetadata(project, ["app.py"]);
+    expect(meta?.source_commit).toBe(`${head(repo)}-dirty`);
+  });
+
+  test("reads the bare branch name when a tag has the same name", async () => {
+    const { repo, project } = initRepo();
+    git(repo, "tag", "main");
+    const meta = await detectGitMetadata(project, ["app.py"]);
+    expect(meta?.source_branch).toBe("main");
+  });
+
   test("marks the commit dirty when a bundled file is staged", async () => {
     const { repo, project } = initRepo();
     fs.writeFileSync(path.join(project, "app.py"), "print('bye')\n");

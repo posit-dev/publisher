@@ -50,9 +50,11 @@ describe("buildBundleArchive", () => {
       lockfile,
     );
 
-    expect(vi.mocked(createBundle).mock.calls[0]?.[0].filePatterns).toContain(
-      ".posit/publish/deployments/renv.lock",
-    );
+    const bundledWith = vi.mocked(createBundle).mock.calls[0]?.[0].filePatterns;
+    expect(bundledWith).toContain(".posit/publish/deployments/renv.lock");
+    expect(bundledWith).toContain("!renv.lock");
+    // Callers see the patterns the bundle was actually made with.
+    expect(result.filePatterns).toEqual(bundledWith);
     expect(result.sourceFiles).toEqual(["app.R", "renv/profiles/prod lock"]);
   });
 });

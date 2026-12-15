@@ -209,6 +209,8 @@ async function bundleDiffersFromHead(
       "diff",
       "HEAD",
       "--name-status",
+      // Print paths from the repository root even with diff.relative set.
+      "--no-relative",
       "--no-renames",
       "--no-ext-diff",
       // Override diff.ignoreSubmodules and .gitmodules ignore settings.
@@ -265,9 +267,12 @@ async function bundleDiffersFromHead(
 
 /** Current branch name; for a detached HEAD, an exactly-matching tag if any. */
 async function detectBranch(gitLine: Git): Promise<string | undefined> {
-  const branch = await gitLine(["rev-parse", "--abbrev-ref", "HEAD"]);
-  if (branch && branch !== "HEAD") {
-    return branch;
+  // Fails for a detached HEAD. The ref is shortened here because git's own
+  // shortening (`--short`, `--abbrev-ref`) gives `heads/main` when a tag is
+  // also named `main`.
+  const ref = await gitLine(["symbolic-ref", "-q", "HEAD"]);
+  if (ref?.startsWith("refs/heads/")) {
+    return ref.slice("refs/heads/".length);
   }
   return (
     (await gitLine(["describe", "--exact-match", "--tags", "HEAD"])) ||

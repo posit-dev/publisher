@@ -60,4 +60,9 @@ describe("configuredGitPath", () => {
     gitSetting.value = [path.join(tmp, "missing"), git];
     expect(configuredGitPath()).toBe(git);
   });
+
+  test("skips a git.path that is a directory", () => {
+    gitSetting.value = [tmp, git];
+    expect(configuredGitPath()).toBe(git);
+  });
 });

@@ -384,6 +384,12 @@ export async function buildManifest(
 // Bundle creation with lockfile staging
 // ---------------------------------------------------------------------------
 
+export type BundleArchive = BundleResult & {
+  /** The file patterns the bundle was collected with: the configuration's
+   * `files`, plus any adjustment for a staged lockfile. */
+  filePatterns: string[];
+};
+
 export async function buildBundleArchive(
   projectDir: string,
   config: ConfigurationDetails,
@@ -392,7 +398,7 @@ export async function buildBundleArchive(
   onBundleProgress?: BundleProgressCallback,
   syntheticFiles?: Map<string, Buffer>,
   signal?: AbortSignal,
-): Promise<BundleResult> {
+): Promise<BundleArchive> {
   const basePatterns = config.files?.length ? [...config.files] : ["*"];
   const extraPatterns: string[] = [];
   let stagedLockfile: string | undefined;
@@ -432,7 +438,7 @@ export async function buildBundleArchive(
         f === staged ? original : f,
       );
     }
-    return result;
+    return { ...result, filePatterns };
   } finally {
     if (stagedLockfile) {
       await fs.unlink(stagedLockfile).catch(() => {});
