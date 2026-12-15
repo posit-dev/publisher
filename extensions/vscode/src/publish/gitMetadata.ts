@@ -37,6 +37,9 @@ export async function detectGitMetadata(
   searchRoot: string,
   signal?: AbortSignal,
 ): Promise<GitMetadata | undefined> {
+  if (signal?.aborted) {
+    return undefined;
+  }
   // git won't move up into a ceiling directory, so the parent of the search
   // root stops it there.
   const ceiling = path.dirname(searchRoot);
