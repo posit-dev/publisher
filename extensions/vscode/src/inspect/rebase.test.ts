@@ -10,6 +10,7 @@ import {
 } from "src/api/types/configurations";
 import { ProductType } from "src/api/types/contentRecords";
 import { inspectProject, rebaseInspectionResult } from "./index";
+import { resolveDeployTarget } from "./deployTarget";
 
 vi.mock("src/logging");
 
@@ -169,5 +170,121 @@ describe("rebaseInspectionResult", () => {
     await expect(rebaseInspectionResult(detected, tmp, "b")).rejects.toThrow(
       /does not contain/,
     );
+  });
+});
+
+describe("resolveDeployTarget", () => {
+  let tmp: string;
+
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deploy target "));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  test("the zendesk-mcp layout moves up and names the object", async () => {
+    writeFiles(tmp, {
+      "repo/requirements.txt": "mcp\n",
+      "repo/zendesk_mcp/__init__.py": "",
+      "repo/zendesk_mcp/tools.py": "",
+      "repo/zendesk_mcp/server.py": [
+        "from starlette.applications import Starlette",
+        "from zendesk_mcp.tools import search",
+        "app = Starlette()",
+      ].join("\n"),
+    });
+    const detected = await inspectEntrypoint(
+      tmp,
+      path.join("repo", "zendesk_mcp"),
+      "server.py",
+    );
+    const target = await resolveDeployTarget(detected, tmp);
+    expect(target).toMatchObject({
+      status: "ok",
+      projectDirCandidates: ["repo/zendesk_mcp", "repo", "."],
+    });
+    if (target.status !== "ok") {
+      return;
+    }
+    expect(target.result.projectDir).toBe("repo");
+    expect(target.result.configuration.entrypoint).toBe(
+      "zendesk_mcp/server.py",
+    );
+    expect(target.result.configuration.entrypointObjectRef).toBe(
+      "zendesk_mcp.server:app",
+    );
+  });
+
+  test("an unmoved root keeps a default app as the file name", async () => {
+    writeFiles(tmp, {
+      "sub/app.py": "from flask import Flask\napp = Flask(__name__)\n",
+    });
+    const detected = await inspectEntrypoint(tmp, "sub", "app.py");
+    const target = await resolveDeployTarget(detected, tmp);
+    expect(target.status).toBe("ok");
+    if (target.status === "ok") {
+      expect(target.result.projectDir).toBe("sub");
+      expect(target.result.configuration.entrypoint).toBe("app.py");
+      expect(target.result.configuration.entrypointObjectRef).toBeUndefined();
+    }
+  });
+
+  test("an object that isn't named app is written out", async () => {
+    writeFiles(tmp, {
+      "app.py": "from fastapi import FastAPI\napi = FastAPI()\n",
+    });
+    const detected = await inspectEntrypoint(tmp, ".", "app.py");
+    const target = await resolveDeployTarget(detected, tmp);
+    expect(target.status).toBe("ok");
+    if (target.status === "ok") {
+      expect(target.result.configuration.entrypointObjectRef).toBe("app:api");
+    }
+  });
+
+  test("asks for the object when it can't tell", async () => {
+    writeFiles(tmp, {
+      "app.py": [
+        "from fastapi import FastAPI",
+        "public = FastAPI()",
+        "admin = FastAPI()",
+      ].join("\n"),
+    });
+    const detected = await inspectEntrypoint(tmp, ".", "app.py");
+    expect(await resolveDeployTarget(detected, tmp)).toMatchObject({
+      status: "needs-entrypoint-object",
+      candidates: ["public", "admin"],
+    });
+    const target = await resolveDeployTarget(detected, tmp, {
+      entrypointObject: "admin",
+    });
+    expect(target.status).toBe("ok");
+    if (target.status === "ok") {
+      expect(target.result.configuration.entrypointObjectRef).toBe("app:admin");
+    }
+  });
+
+  test("rejects a projectDir that isn't a parent of the entrypoint", async () => {
+    writeFiles(tmp, {
+      "a/b/app.py": "from flask import Flask\napp = Flask(__name__)\n",
+      "c/x.txt": "",
+    });
+    const detected = await inspectEntrypoint(
+      tmp,
+      path.join("a", "b"),
+      "app.py",
+    );
+    expect(
+      await resolveDeployTarget(detected, tmp, { projectDir: "c" }),
+    ).toMatchObject({ status: "invalid" });
+    const target = await resolveDeployTarget(detected, tmp, {
+      projectDir: "a",
+    });
+    expect(target.status).toBe("ok");
+    if (target.status === "ok") {
+      expect(target.result.projectDir).toBe("a");
+      expect(target.result.configuration.entrypointObjectRef).toBe("b.app:app");
+    }
   });
 });

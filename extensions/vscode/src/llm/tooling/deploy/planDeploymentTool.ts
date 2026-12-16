@@ -9,9 +9,15 @@ import {
 } from "vscode";
 import * as workspaces from "src/workspaces";
 import { inspectProject } from "src/inspect";
+import { resolveDeployTarget } from "src/inspect/deployTarget";
 import { getInterpreterDefaults } from "src/interpreters";
 import { loadAllConfigurations, loadAllDeployments } from "src/toml";
-import { isConfigurationError, isContentRecordError } from "src/api";
+import {
+  ConfigurationInspectionResult,
+  entrypointFile,
+  isConfigurationError,
+  isContentRecordError,
+} from "src/api";
 import {
   Configuration,
   ConfigurationError,
@@ -73,11 +79,9 @@ export class PlanDeploymentTool implements LanguageModelTool<PlanDeploymentInput
         this.state.credentialsService.list(),
       ]);
 
-    const candidates = inspections.map((i) => ({
-      entrypoint: i.configuration.entrypoint,
-      contentType: i.configuration.type,
-      title: i.configuration.title,
-    }));
+    const candidates = await Promise.all(
+      inspections.map((i) => describeCandidate(i, root)),
+    );
 
     const existingConfigurations = configs
       .filter((c: Configuration | ConfigurationError): c is Configuration => {
@@ -123,4 +127,42 @@ export class PlanDeploymentTool implements LanguageModelTool<PlanDeploymentInput
       new LanguageModelTextPart(JSON.stringify(payload, null, 2)),
     ]);
   }
+}
+
+/**
+ * Describe a deployable candidate, including the project root and the
+ * entrypoint Publisher would write for it (see resolveDeployTarget). For a
+ * Python app in a subfolder, `projectDir` can be a parent folder, and
+ * `projectDirOptions` lists the folders deployContent accepts as projectDir.
+ * When the app object can't be determined, `entrypointObjectCandidates`
+ * lists the names deployContent accepts as entrypointObject.
+ */
+async function describeCandidate(
+  inspection: ConfigurationInspectionResult,
+  root: string,
+) {
+  const config = inspection.configuration;
+  const candidate: Record<string, unknown> = {
+    entrypoint: entrypointFile(config) ?? config.entrypoint,
+    contentType: config.type,
+    title: config.title,
+  };
+  try {
+    const target = await resolveDeployTarget(inspection, root);
+    if (target.status === "ok") {
+      const resolved = target.result.configuration;
+      candidate.projectDir = target.result.projectDir;
+      candidate.configuredEntrypoint =
+        resolved.entrypointObjectRef ?? resolved.entrypoint;
+      if (target.projectDirCandidates) {
+        candidate.projectDirOptions = target.projectDirCandidates;
+      }
+    } else if (target.status === "needs-entrypoint-object") {
+      candidate.entrypointObjectCandidates = target.candidates;
+      candidate.note = target.message;
+    }
+  } catch {
+    // Report the candidate as detected.
+  }
+  return candidate;
 }

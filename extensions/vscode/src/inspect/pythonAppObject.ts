@@ -438,6 +438,14 @@ export function chooseAppObject(
   };
 }
 
+// A Python name, or names joined by dots, as Connect accepts after the colon
+// in `module:object`.
+const APP_OBJECT_RE = /^[A-Za-z_]\w*(\.[A-Za-z_]\w*)*$/;
+
+export function isValidAppObject(value: string): boolean {
+  return APP_OBJECT_RE.test(value);
+}
+
 export type ChosenAppObject = {
   object: string;
   // Connect would find this object unaided (rule 1 or 2).

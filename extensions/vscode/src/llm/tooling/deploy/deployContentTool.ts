@@ -1,5 +1,6 @@
 // Copyright (C) 2026 by Posit Software, PBC.
 
+import * as path from "path";
 import {
   CancellationToken,
   LanguageModelTool,
@@ -9,6 +10,7 @@ import {
 } from "vscode";
 import * as workspaces from "src/workspaces";
 import { inspectProject } from "src/inspect";
+import { resolveDeployTarget } from "src/inspect/deployTarget";
 import {
   writeConfigToFile,
   createDeploymentRecord,
@@ -17,7 +19,11 @@ import {
   loadConfiguration,
 } from "src/toml";
 import { relativeProjectDir } from "src/toml/tomlHelpers";
-import { isConfigurationError, isContentRecordError } from "src/api";
+import {
+  entrypointFile,
+  isConfigurationError,
+  isContentRecordError,
+} from "src/api";
 import {
   Configuration,
   ConfigurationError,
@@ -42,6 +48,12 @@ export interface DeployContentInput {
   contentType?: string;
   deploymentName?: string;
   configurationName?: string;
+  // Workspace-relative project root, when it should be a parent of
+  // `directory` (Python apps only). Defaults to the root Publisher suggests.
+  projectDir?: string;
+  // The app object for Flask, FastAPI, Dash, Shiny and Gradio apps, e.g.
+  // `api`. Defaults to the object Publisher finds.
+  entrypointObject?: string;
 }
 
 export type DeployToolResult =
@@ -51,6 +63,11 @@ export type DeployToolResult =
       availableCredentials: string[];
     }
   | { status: "needs-content-type"; message: string; candidates: string[] }
+  | {
+      status: "needs-entrypoint-object";
+      message: string;
+      candidates: string[];
+    }
   | {
       status: "success";
       deploymentName: string;
@@ -157,6 +174,19 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
       const absDir = resolvedDir.absPath;
       const relDir = relativeProjectDir(absDir, root);
 
+      // The project root, when the caller set one above `directory`.
+      let projectDir: string | undefined;
+      if (isNonEmptyString(input.projectDir)) {
+        const resolvedRoot = workspaces.resolveWithinWorkspace(
+          root,
+          input.projectDir,
+        );
+        if (!resolvedRoot.ok) {
+          return { status: "failed", error: resolvedRoot.error };
+        }
+        projectDir = relativeProjectDir(resolvedRoot.absPath, root);
+      }
+
       let credential = this.state.findCredential(credentialName);
       if (!credential) {
         // planDeployment reads SecretStorage directly, while PublisherState
@@ -192,7 +222,7 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
       if (configName) {
         const existingConfig = await loadConfiguration(
           configName,
-          relDir,
+          projectDir ?? relDir,
           root,
         );
         if (existingConfig.configuration.productType !== expectedProductType) {
@@ -209,11 +239,11 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
           relativeDir: relDir,
         });
         const match = inspections.find(
-          (i) => i.configuration.entrypoint === entrypoint,
+          (i) => entrypointFile(i.configuration) === entrypoint,
         );
         if (!match) {
           const candidates = inspections
-            .map((i) => i.configuration.entrypoint)
+            .map((i) => entrypointFile(i.configuration))
             .filter(isNonEmptyString);
           const candidateMessage =
             candidates.length > 0
@@ -244,14 +274,34 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
           };
         }
 
+        // Settle the project root and app object, as the new-deployment
+        // wizard would without prompting.
+        const target = await resolveDeployTarget(
+          {
+            projectDir: relDir,
+            configuration: { ...match.configuration, type: chosenType },
+          },
+          root,
+          { projectDir, entrypointObject: input.entrypointObject },
+        );
+        if (target.status === "invalid") {
+          return { status: "failed", error: target.error };
+        }
+        if (target.status === "needs-entrypoint-object") {
+          return target;
+        }
+        projectDir = relativeProjectDir(
+          path.resolve(root, target.result.projectDir),
+          root,
+        );
+
         const configDetails = {
-          ...match.configuration,
-          type: chosenType,
-          title: input.title ?? match.configuration.title,
+          ...target.result.configuration,
+          title: input.title ?? target.result.configuration.title,
           productType: expectedProductType,
         };
 
-        const existingConfigs = await loadAllConfigurations(relDir, root);
+        const existingConfigs = await loadAllConfigurations(projectDir, root);
         const existingConfigNames = existingConfigs
           .filter(
             (c: Configuration | ConfigurationError): c is Configuration => {
@@ -263,13 +313,14 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
           configDetails.title || entrypoint,
           existingConfigNames,
         );
-        await writeConfigToFile(configName, relDir, root, configDetails);
+        await writeConfigToFile(configName, projectDir, root, configDetails);
       }
+      const deployDir = projectDir ?? relDir;
 
       // Resolve the deployment record: reuse or create.
       let deploymentName = input.deploymentName;
       if (!deploymentName) {
-        const existingDeployments = await loadAllDeployments(relDir, root);
+        const existingDeployments = await loadAllDeployments(deployDir, root);
         const existingNames = existingDeployments
           .filter(
             (
@@ -282,7 +333,7 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
         deploymentName = newDeploymentName(existingNames);
         await createDeploymentRecord({
           saveName: deploymentName,
-          projectDir: relDir,
+          projectDir: deployDir,
           rootDir: root,
           serverUrl: credential.url,
           serverType: credential.serverType,
@@ -299,7 +350,7 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
         deploymentName,
         credentialName,
         configName,
-        relDir,
+        deployDir,
         token,
       );
 

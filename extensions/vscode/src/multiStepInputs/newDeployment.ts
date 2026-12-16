@@ -31,6 +31,8 @@ import {
   contentTypeStrings,
   getContentTypeLabel,
   Credential,
+  entrypointFile,
+  isShinyExpressEntrypoint,
   FileAction,
   PreContentRecord,
   ProductName,
@@ -46,6 +48,7 @@ import { updateFileList } from "src/configFiles";
 import {
   createDeploymentRecord,
   loadAllConfigurations,
+  loadAllDeployments,
   loadAllDeploymentsRecursive,
   writeConfigToFile,
 } from "src/toml";
@@ -72,8 +75,23 @@ import {
   inspectManualContentType,
   inspectManualScript,
   inspectProject,
+  rebaseInspectionResult,
   ScriptLanguage,
 } from "src/inspect";
+import {
+  canMoveProjectRoot,
+  describeProjectRootCandidate,
+  isImportBasedPythonType,
+  listProjectRootCandidates,
+} from "src/inspect/projectRoot";
+import {
+  AppObjectChoice,
+  ChosenAppObject,
+  chooseAppObject,
+  entrypointObjectRef,
+  isValidAppObject,
+  readModuleInfo,
+} from "src/inspect/pythonAppObject";
 import { planManualContentTypeItems } from "src/inspect/manualContentTypeRanking";
 import {
   hasQuartoScriptFrontmatter,
@@ -81,6 +99,23 @@ import {
 } from "src/inspect/helpers/quartoScriptFrontmatter";
 
 const viewTitle = "Create a New Deployment";
+
+const enterObjectManuallyLabel = "Enter manually…";
+
+type QuickPickItemWithRelDir = QuickPickItem & { relDir: string };
+type QuickPickItemWithAppObject = QuickPickItem & { object: string };
+
+function isQuickPickItemWithRelDir(
+  item: QuickPickItem | string,
+): item is QuickPickItemWithRelDir {
+  return isQuickPickItem(item) && "relDir" in item;
+}
+
+function isQuickPickItemWithAppObject(
+  item: QuickPickItem | string,
+): item is QuickPickItemWithAppObject {
+  return isQuickPickItem(item) && "object" in item;
+}
 
 export async function newDeployment(
   viewId: string,
@@ -104,6 +139,8 @@ export async function newDeployment(
     RETRIEVE_CONTENT_TYPES = "retrieveContentTypes",
     INPUT_CONFIG_ALTERNATIVES = "inputConfigAlternatives",
     INPUT_CONTENT_TYPE = "inputContentType",
+    INPUT_PROJECT_ROOT = "inputProjectRoot",
+    INPUT_APP_OBJECT = "inputAppObject",
     INPUT_TITLE = "inputTitle",
     PICK_CREDENTIALS = "pickCredentials",
   }
@@ -116,6 +153,8 @@ export async function newDeployment(
     [step.RETRIEVE_CONTENT_TYPES]: retrieveContentTypes,
     [step.INPUT_CONFIG_ALTERNATIVES]: inputConfigAlternatives,
     [step.INPUT_CONTENT_TYPE]: inputContentType,
+    [step.INPUT_PROJECT_ROOT]: inputProjectRoot,
+    [step.INPUT_APP_OBJECT]: inputAppObject,
     [step.INPUT_TITLE]: inputTitle,
     [step.PICK_CREDENTIALS]: pickCredentials,
   };
@@ -143,6 +182,17 @@ export async function newDeployment(
     // once the final title is known (see inputTitle and the Quarto
     // frontmatter insertion below).
     scriptLanguage?: ScriptLanguage;
+    // The inspection result rebuilt against a project root above the
+    // entrypoint's folder, when the user picked one (see inputProjectRoot).
+    rebasedResult?: ConfigurationInspectionResult;
+    // The workspace-relative project root last picked, with forward slashes.
+    projectRoot?: string;
+    // The app object decision for import-based Python content (see
+    // prepareAppObject).
+    appObjectChoice?: AppObjectChoice;
+    // The result to write: inspectionResult, or rebasedResult, with the app
+    // object applied.
+    finalResult?: ConfigurationInspectionResult;
   };
   type NewDeploymentData = {
     entrypoint: SelectedEntrypoint;
@@ -678,9 +728,10 @@ export async function newDeployment(
       newDeploymentData.entrypoint.inspectionResult =
         singlePick.inspectionResult;
       // If applicable, the user has to pick a config alternative
-      nextStepId = hasConfigAlternatives()
-        ? step.INPUT_CONFIG_ALTERNATIVES
-        : step.INPUT_TITLE;
+      if (!hasConfigAlternatives()) {
+        return await nextStepAfterContentType(state);
+      }
+      nextStepId = step.INPUT_CONFIG_ALTERNATIVES;
     }
 
     const nextStep: InputStep = {
@@ -759,17 +810,15 @@ export async function newDeployment(
 
     newDeploymentData.entrypoint.inspectionResult = pick.inspectionResult;
 
-    // default next step, select the content inspection result
-    let nextStepId = step.INPUT_TITLE;
-
-    if (hasConfigAlternatives()) {
-      // If applicable, the user has to pick a config alternative
-      nextStepId = step.INPUT_CONFIG_ALTERNATIVES;
+    if (!hasConfigAlternatives()) {
+      return await nextStepAfterContentType(state);
     }
 
+    // The user has to pick a config alternative
     const nextStep = {
-      name: nextStepId,
-      step: (input: MultiStepInput) => steps[nextStepId](input, state),
+      name: step.INPUT_CONFIG_ALTERNATIVES,
+      step: (input: MultiStepInput) =>
+        steps[step.INPUT_CONFIG_ALTERNATIVES](input, state),
     };
     stepHistory.push(nextStep);
     return nextStep;
@@ -825,12 +874,321 @@ export async function newDeployment(
       useAlternativeConfig();
     }
 
+    return await nextStepAfterContentType(state);
+  }
+
+  // ***************************************************************
+  // After the content type is settled: go to the project root picker,
+  // the app object picker, or the title, whichever comes first.
+  // ***************************************************************
+  function pushStep(id: step, state: MultiStepState): InputStep {
     const nextStep = {
-      name: step.INPUT_TITLE,
-      step: (input: MultiStepInput) => steps[step.INPUT_TITLE](input, state),
+      name: id,
+      step: (input: MultiStepInput) => steps[id](input, state),
     };
     stepHistory.push(nextStep);
     return nextStep;
+  }
+
+  // The entrypoint's path relative to the workspace root, with forward
+  // slashes.
+  const relEntrypointPath = (): string | undefined => {
+    if (!lastInspectionContext) {
+      return undefined;
+    }
+    const { relEntryPointDir, relEntryPointFile } = lastInspectionContext;
+    return path
+      .join(relEntryPointDir, relEntryPointFile)
+      .split(path.sep)
+      .join("/");
+  };
+
+  // The project root picker appears for Python apps whose entrypoint is not
+  // at the top level of the workspace.
+  const needsProjectRootStep = (): boolean => {
+    const insRes = newDeploymentData.entrypoint.inspectionResult;
+    const relPath = relEntrypointPath();
+    return Boolean(
+      insRes &&
+      relPath &&
+      relPath.includes("/") &&
+      canMoveProjectRoot(insRes.configuration.type),
+    );
+  };
+
+  async function nextStepAfterContentType(
+    state: MultiStepState,
+  ): Promise<InputStep> {
+    newDeploymentData.entrypoint.rebasedResult = undefined;
+    newDeploymentData.entrypoint.finalResult = undefined;
+    newDeploymentData.entrypoint.appObjectChoice = undefined;
+    if (needsProjectRootStep()) {
+      return pushStep(step.INPUT_PROJECT_ROOT, state);
+    }
+    newDeploymentData.entrypoint.projectRoot = undefined;
+    return await nextStepAfterProjectRoot(state);
+  }
+
+  async function nextStepAfterProjectRoot(
+    state: MultiStepState,
+  ): Promise<InputStep> {
+    const needsPick = await prepareAppObject();
+    return pushStep(
+      needsPick ? step.INPUT_APP_OBJECT : step.INPUT_TITLE,
+      state,
+    );
+  }
+
+  // Record the chosen app object in the final inspection result.
+  const applyAppObject = (chosen: ChosenAppObject | undefined) => {
+    const data = newDeploymentData.entrypoint;
+    const base = data.rebasedResult ?? data.inspectionResult;
+    if (!base) {
+      return;
+    }
+    if (!chosen) {
+      data.finalResult = base;
+      return;
+    }
+    const relPath = entrypointFile(base.configuration) ?? "";
+    data.finalResult = {
+      projectDir: base.projectDir,
+      configuration: {
+        ...base.configuration,
+        entrypointObjectRef: entrypointObjectRef(
+          relPath,
+          Boolean(data.rebasedResult),
+          chosen,
+        ),
+      },
+    };
+  };
+
+  // Decide the app object for import-based Python content (not Shiny
+  // Express), following Connect's find_best_app() rules. Applies the object
+  // and returns false when no prompt is needed; returns true when the user
+  // has to pick (see inputAppObject).
+  async function prepareAppObject(): Promise<boolean> {
+    const data = newDeploymentData.entrypoint;
+    const base = data.rebasedResult ?? data.inspectionResult;
+    const root = workspaces.path();
+    const relPath = relEntrypointPath();
+    if (
+      !base ||
+      !root ||
+      !relPath ||
+      !isImportBasedPythonType(base.configuration.type) ||
+      (base.configuration.entrypointObjectRef !== undefined &&
+        isShinyExpressEntrypoint(base.configuration.entrypointObjectRef))
+    ) {
+      applyAppObject(undefined);
+      return false;
+    }
+    const type = base.configuration.type;
+    const choice = await showProgress(
+      "Scanning::newDeployment",
+      viewId,
+      async () =>
+        chooseAppObject(
+          type,
+          await readModuleInfo(
+            path.join(root, ...relPath.split("/")),
+            lastInspectionContext?.pythonPath,
+          ),
+        ),
+    );
+    data.appObjectChoice = choice;
+    switch (choice.kind) {
+      case "default":
+        applyAppObject({
+          object: choice.object,
+          isDefault: true,
+          factory: choice.factory,
+        });
+        return false;
+      case "auto":
+        applyAppObject({
+          object: choice.object,
+          isDefault: false,
+          factory: false,
+        });
+        return false;
+      case "pick":
+        return true;
+    }
+  }
+
+  // ***************************************************************
+  // Step: Pick the project root (Python apps in a subfolder)
+  // ***************************************************************
+  async function inputProjectRoot(
+    input: MultiStepInput,
+    state: MultiStepState,
+  ) {
+    stepHistoryFlush(step.INPUT_PROJECT_ROOT);
+
+    const data = newDeploymentData.entrypoint;
+    const insRes = data.inspectionResult;
+    const root = workspaces.path();
+    const relPath = relEntrypointPath();
+    if (!insRes || !root || !relPath || !lastInspectionContext) {
+      return;
+    }
+    const type = insRes.configuration.type;
+    const entryDir = path.posix.dirname(relPath);
+
+    const choice = await showProgress(
+      "Scanning::newDeployment",
+      viewId,
+      async () => await listProjectRootCandidates(root, relPath, type),
+    );
+
+    const items: QuickPickItemWithRelDir[] = choice.candidates.map(
+      (candidate) => {
+        const { description, detail } = describeProjectRootCandidate(candidate);
+        const isWorkspaceRoot = candidate.relDir === ".";
+        return {
+          iconPath: new ThemeIcon(isWorkspaceRoot ? "root-folder" : "folder"),
+          label: isWorkspaceRoot
+            ? `${path.basename(root)} (workspace root)`
+            : candidate.relDir,
+          description:
+            candidate.relDir === entryDir
+              ? `entrypoint's folder · ${description}`
+              : description,
+          detail,
+          relDir: candidate.relDir,
+        };
+      },
+    );
+    const wanted =
+      data.projectRoot &&
+      choice.candidates.some((c) => c.relDir === data.projectRoot)
+        ? data.projectRoot
+        : choice.preselected;
+    const activeItem = items.find((item) => item.relDir === wanted);
+
+    const pick = await input.showQuickPick({
+      title: state.title,
+      step: 0,
+      totalSteps: 0,
+      placeholder: `Select the project root for ${relPath}. Publisher deploys from this folder, and your app runs with it as the working directory.`,
+      items,
+      activeItem,
+      buttons: [],
+      shouldResume: () => Promise.resolve(false),
+      ignoreFocusOut: true,
+    });
+    if (!pick || !isQuickPickItemWithRelDir(pick)) {
+      return;
+    }
+
+    data.projectRoot = pick.relDir;
+    if (pick.relDir === entryDir) {
+      data.rebasedResult = undefined;
+    } else {
+      try {
+        data.rebasedResult = await showProgress(
+          "Scanning::newDeployment",
+          viewId,
+          async () =>
+            await rebaseInspectionResult(insRes, root, pick.relDir, {
+              pythonPath: lastInspectionContext?.pythonPath,
+              rPath: lastInspectionContext?.rPath,
+            }),
+        );
+      } catch (error: unknown) {
+        const summary = getSummaryStringFromError(
+          "newDeployment, rebaseInspectionResult",
+          error,
+        );
+        window.showErrorMessage(
+          `Unable to use ${pick.relDir} as the project root. ${summary}`,
+        );
+        return;
+      }
+    }
+    return await nextStepAfterProjectRoot(state);
+  }
+
+  // ***************************************************************
+  // Step: Pick the app object (import-based Python content)
+  // ***************************************************************
+  async function inputAppObject(input: MultiStepInput, state: MultiStepState) {
+    stepHistoryFlush(step.INPUT_APP_OBJECT);
+
+    const choice = newDeploymentData.entrypoint.appObjectChoice;
+    const relPath = relEntrypointPath();
+    if (choice?.kind !== "pick" || !relPath) {
+      return;
+    }
+
+    const items: QuickPickItemWithAppObject[] = choice.candidates.map(
+      (candidate) => ({
+        iconPath: new ThemeIcon(
+          candidate.strong ? "symbol-class" : "symbol-variable",
+        ),
+        label: candidate.name,
+        description: `= ${candidate.call}(…)`,
+        object: candidate.name,
+      }),
+    );
+    if (items.length) {
+      items.push({ label: "", kind: QuickPickItemKind.Separator, object: "" });
+    }
+    items.push({
+      iconPath: new ThemeIcon("edit"),
+      label: enterObjectManuallyLabel,
+      detail:
+        "Type the name of the object, or a dotted path such as `server.app`.",
+      object: "",
+    });
+
+    let placeholder = `Select the app object in ${relPath} for Connect to serve.`;
+    if (choice.factoryProblem) {
+      placeholder += ` ${choice.factoryProblem}`;
+    }
+
+    const pick = await input.showQuickPick({
+      title: state.title,
+      step: 0,
+      totalSteps: 0,
+      placeholder,
+      items,
+      buttons: [],
+      shouldResume: () => Promise.resolve(false),
+      ignoreFocusOut: true,
+    });
+    if (!pick || !isQuickPickItemWithAppObject(pick)) {
+      return;
+    }
+
+    let object = pick.object;
+    if (!object) {
+      object = await input.showInputBox({
+        title: state.title,
+        step: 0,
+        totalSteps: 0,
+        value: "",
+        prompt: `Enter the name of the app object in ${relPath}, e.g. \`app\` or \`server.app\`.`,
+        validate: (value) =>
+          Promise.resolve(
+            isValidAppObject(value.trim())
+              ? undefined
+              : {
+                  message:
+                    "Enter a Python name, or names joined by dots, such as `server.app`.",
+                  severity: InputBoxValidationSeverity.Error,
+                },
+          ),
+        shouldResume: () => Promise.resolve(false),
+        ignoreFocusOut: true,
+      });
+      object = object.trim();
+    }
+
+    applyAppObject({ object, isDefault: false, factory: false });
+    return pushStep(step.INPUT_TITLE, state);
   }
 
   // ***************************************************************
@@ -941,7 +1299,9 @@ export async function newDeployment(
     credential: Credential,
     root: string,
   ): Promise<Configuration | undefined> {
-    const inspectionResult = newDeploymentData.entrypoint.inspectionResult;
+    const inspectionResult =
+      newDeploymentData.entrypoint.finalResult ??
+      newDeploymentData.entrypoint.inspectionResult;
     const title = newDeploymentData.title;
     if (!inspectionResult || !title) {
       return undefined;
@@ -1122,7 +1482,10 @@ export async function newDeployment(
   try {
     let existingNames = contentRecordNames.get(relProjectDir);
     if (!existingNames) {
-      existingNames = [];
+      // The project root can be above the folder scanned at the start (see
+      // inputProjectRoot), so read its deployments now.
+      const records = await loadAllDeployments(relProjectDir, root);
+      existingNames = records.map((record) => record.deploymentName);
     }
     const contentRecordName = newDeploymentName(existingNames);
     const clientVersion = getExtensionVersion();
