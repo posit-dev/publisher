@@ -21,6 +21,12 @@ import { sortConfigs } from "./sorting";
 import { InspectOptions, PartialConfig } from "./types";
 import { defaultQuartoVersion } from "./detectors/quarto";
 import { ScriptLanguage } from "./helpers/quartoScriptFrontmatter";
+import {
+  entrypointFile,
+  isShinyExpressEntrypoint,
+  shinyExpressEntrypoint,
+} from "src/api/types/entrypoint";
+import { parsePythonImports } from "./projectRoot";
 
 export type { ScriptLanguage };
 
@@ -206,6 +212,136 @@ export async function inspectManualScript(
   return {
     configuration: toConfigurationDetails(normalized),
     projectDir: relativeDir ?? ".",
+  };
+}
+
+export type RebaseOptions = {
+  pythonPath?: string;
+  rPath?: string;
+};
+
+async function isFile(absPath: string): Promise<boolean> {
+  try {
+    return (await fs.stat(absPath)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Rebuild an inspection result for a Python entrypoint against a project
+ * root above the entrypoint's folder. The content type stays as detected;
+ * the rest is redone for the new root:
+ *
+ * - `projectDir` becomes the new root, so the configuration is written to
+ *   `<root>/.posit/publish/`.
+ * - `entrypoint` becomes the entrypoint's path relative to the new root.
+ *   Shiny Express gets a `shiny.express.app:` reference to that path in
+ *   `entrypointObjectRef`. (For other import-based types the caller sets the
+ *   `module:object` reference; see entrypointObjectRef.)
+ * - `files` lists the entrypoint's folder, so the modules next to it are
+ *   included; any `__init__.py` files in the folders between the root and
+ *   the entrypoint's folder; any other local modules at the root that the
+ *   entrypoint imports; and the dependency file found at the new root.
+ * - The title stays as it was, based on the entrypoint's folder.
+ * - The Python dependency and `rpy2` checks run again at the new root.
+ *
+ * @param result The inspection result for the entrypoint's own folder.
+ * @param workspaceRoot Absolute path of the workspace root.
+ * @param newRelRoot The new root, relative to the workspace root.
+ */
+export async function rebaseInspectionResult(
+  result: ConfigurationInspectionResult,
+  workspaceRoot: string,
+  newRelRoot: string,
+  options: RebaseOptions = {},
+): Promise<ConfigurationInspectionResult> {
+  const config = result.configuration;
+  const oldFile = entrypointFile(config);
+  if (!oldFile) {
+    throw new Error("Cannot change the project root without an entrypoint.");
+  }
+  const toPosix = (p: string) =>
+    path.posix.normalize(p.split(path.sep).join("/") || ".");
+  const oldDir = toPosix(result.projectDir);
+  const newDir = toPosix(newRelRoot);
+  const entryRel = path.posix.join(oldDir, oldFile);
+  const entryFromRoot = path.posix.relative(newDir, entryRel);
+  if (entryFromRoot.startsWith("..") || path.posix.isAbsolute(entryFromRoot)) {
+    throw new Error(
+      `The project root ${newRelRoot} does not contain ${entryRel}.`,
+    );
+  }
+  const absRoot = path.resolve(workspaceRoot, newDir);
+  const entryFolder = path.posix.dirname(entryFromRoot);
+
+  const files: string[] = [];
+  if (entryFolder === ".") {
+    files.push(`/${entryFromRoot}`);
+  } else {
+    files.push(`/${entryFolder}`);
+    // __init__.py files between the root and the entrypoint's folder.
+    const parts = entryFolder.split("/");
+    for (let i = 1; i < parts.length; i++) {
+      const initFile = path.posix.join(...parts.slice(0, i), "__init__.py");
+      if (await isFile(path.join(absRoot, initFile))) {
+        files.push(`/${initFile}`);
+      }
+    }
+  }
+
+  // Other local modules at the root that the entrypoint imports, such as a
+  // shared `utils.py` next to the entrypoint's package.
+  let source = "";
+  try {
+    source = await fs.readFile(path.join(absRoot, entryFromRoot), "utf-8");
+  } catch {
+    // no import signals
+  }
+  const topFolder = entryFolder.split("/")[0];
+  for (const name of parsePythonImports(source).absolute) {
+    if (name === topFolder) {
+      continue;
+    }
+    if (await isFile(path.join(absRoot, `${name}.py`))) {
+      files.push(`/${name}.py`);
+      continue;
+    }
+    try {
+      if ((await fs.stat(path.join(absRoot, name))).isDirectory()) {
+        files.push(`/${name}`);
+      }
+    } catch {
+      // not a local module
+    }
+  }
+
+  const partial: PartialConfig = {
+    type: config.type,
+    entrypoint: entryFromRoot,
+    title: config.title,
+    files,
+    python: {},
+  };
+  if (
+    config.entrypointObjectRef &&
+    isShinyExpressEntrypoint(config.entrypointObjectRef)
+  ) {
+    partial.entrypointObjectRef = shinyExpressEntrypoint(entryFromRoot);
+  }
+
+  const normalized = await normalizeConfig(
+    partial,
+    absRoot,
+    options.pythonPath,
+    options.rPath,
+    entryFromRoot,
+  );
+  const details = toConfigurationDetails(normalized);
+  details.productType = config.productType || details.productType;
+  return {
+    configuration: details,
+    projectDir: newDir.split("/").join(path.sep),
   };
 }
 

@@ -25,6 +25,7 @@ describe("entrypointFile", () => {
     [".", "."],
     ["app", "app"],
     ["pkg.mod", "pkg/mod.py"],
+    ["my-pkg.mod", "my-pkg/mod.py"],
     ["pkg.mod:obj", "pkg/mod.py"],
     ["pkg.mod:obj.attr", "pkg/mod.py"],
     ["app:api", "app.py"],
@@ -72,7 +73,9 @@ describe("module conversions", () => {
     expect(fileToModule("app.py")).toBe("app");
     expect(fileToModule("a/b/c.py")).toBe("a.b.c");
     expect(fileToModule("a\\b.py")).toBe("a.b");
-    expect(fileToModule("my-app/app.py")).toBeUndefined();
+    expect(fileToModule("my-app/app.py")).toBe("my-app.app");
+    expect(fileToModule("my.app/app.py")).toBeUndefined();
+    expect(fileToModule("my app/app.py")).toBeUndefined();
     expect(fileToModule("app.R")).toBeUndefined();
   });
 });
