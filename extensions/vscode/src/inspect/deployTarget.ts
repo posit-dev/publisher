@@ -101,7 +101,9 @@ export async function resolveDeployTarget(
   } else if (wantedRoot !== undefined && wantedRoot !== entryDir) {
     return {
       status: "invalid",
-      error: `projectDir can differ from the entrypoint's folder only for Python apps (${config.type} must be deployed from ${entryDir}).`,
+      error: canMoveProjectRoot(config.type)
+        ? `projectDir "${options.projectDir}" must be the entrypoint's folder or one of its parents, and ${relEntrypoint} is at the top of the workspace.`
+        : `projectDir can differ from the entrypoint's folder only for Python apps (${config.type} must be deployed from ${entryDir}).`,
     };
   }
   const rootMoved = target !== result;
@@ -155,13 +157,17 @@ export async function resolveDeployTarget(
   }
 
   const targetFile = entrypointFile(targetConfig) ?? file;
+  const objectRef = entrypointObjectRef(targetFile, rootMoved, chosen);
+  if (!objectRef.ok) {
+    return { status: "invalid", error: objectRef.error };
+  }
   return {
     status: "ok",
     result: {
       projectDir: target.projectDir,
       configuration: {
         ...targetConfig,
-        entrypointObjectRef: entrypointObjectRef(targetFile, rootMoved, chosen),
+        entrypointObjectRef: objectRef.ref,
       },
     },
     projectDirCandidates,

@@ -10,6 +10,7 @@ import {
 import * as workspaces from "src/workspaces";
 import { inspectProject } from "src/inspect";
 import { resolveDeployTarget } from "src/inspect/deployTarget";
+import { InterpreterPaths, selectedInterpreterPaths } from "./interpreterPaths";
 import { getInterpreterDefaults } from "src/interpreters";
 import { loadAllConfigurations, loadAllDeployments } from "src/toml";
 import {
@@ -70,18 +71,32 @@ export class PlanDeploymentTool implements LanguageModelTool<PlanDeploymentInput
     }
     const absDir = resolvedDir.absPath;
 
+    const interpreterPaths = await selectedInterpreterPaths();
     const [inspections, interpreters, configs, deployments, credentials] =
       await Promise.all([
-        inspectProject({ projectDir: absDir, relativeDir: relDir }),
-        getInterpreterDefaults(absDir),
+        inspectProject({
+          projectDir: absDir,
+          relativeDir: relDir,
+          ...interpreterPaths,
+        }),
+        getInterpreterDefaults(
+          absDir,
+          interpreterPaths.pythonPath,
+          interpreterPaths.rPath,
+        ),
         loadAllConfigurations(relDir, root),
         loadAllDeployments(relDir, root),
         this.state.credentialsService.list(),
       ]);
 
-    const candidates = await Promise.all(
-      inspections.map((i) => describeCandidate(i, root)),
-    );
+    // One at a time: each candidate can start a Python process to read the
+    // entrypoint and re-run dependency detection for a moved project root.
+    const candidates = [];
+    for (const inspection of inspections) {
+      candidates.push(
+        await describeCandidate(inspection, root, interpreterPaths),
+      );
+    }
 
     const existingConfigurations = configs
       .filter((c: Configuration | ConfigurationError): c is Configuration => {
@@ -140,6 +155,7 @@ export class PlanDeploymentTool implements LanguageModelTool<PlanDeploymentInput
 async function describeCandidate(
   inspection: ConfigurationInspectionResult,
   root: string,
+  interpreterPaths: InterpreterPaths,
 ) {
   const config = inspection.configuration;
   const candidate: Record<string, unknown> = {
@@ -148,7 +164,11 @@ async function describeCandidate(
     title: config.title,
   };
   try {
-    const target = await resolveDeployTarget(inspection, root);
+    const target = await resolveDeployTarget(
+      inspection,
+      root,
+      interpreterPaths,
+    );
     if (target.status === "ok") {
       const resolved = target.result.configuration;
       candidate.projectDir = target.result.projectDir;

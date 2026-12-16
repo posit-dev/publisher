@@ -83,6 +83,17 @@ describe("reading module names", () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
+  test.skipIf(!python)(
+    "a file Python can't parse falls back to the regex",
+    async () => {
+      const broken = path.join(tmp, "broken.py");
+      fs.writeFileSync(broken, "api = FastAPI()\ndef oops(:\n");
+      const info = await readModuleInfo(broken, python);
+      expect(info.source).toBe("regex");
+      expect(byName(info.names).get("api")?.call).toBe("FastAPI");
+    },
+  );
+
   test.skipIf(!python)("with the ast script", async () => {
     const info = await readModuleInfo(file, python);
     expect(info.source).toBe("ast");
@@ -262,24 +273,32 @@ describe("chooseAppObject", () => {
 describe("entrypointObjectRef", () => {
   const plain = { object: "app", isDefault: true, factory: false };
 
+  const api = { object: "api", isDefault: false, factory: false };
+
   test("unchanged root with a default app keeps the file name", () => {
-    expect(entrypointObjectRef("app.py", false, plain)).toBeUndefined();
+    expect(entrypointObjectRef("app.py", false, plain)).toEqual({
+      ok: true,
+      ref: undefined,
+    });
+    // No module reference is needed, so the file name can be anything.
+    expect(entrypointObjectRef("my app.py", false, plain)).toEqual({
+      ok: true,
+      ref: undefined,
+    });
   });
 
   test("a chosen object is written as module:object", () => {
-    expect(
-      entrypointObjectRef("app.py", false, {
-        object: "api",
-        isDefault: false,
-        factory: false,
-      }),
-    ).toBe("app:api");
+    expect(entrypointObjectRef("app.py", false, api)).toEqual({
+      ok: true,
+      ref: "app:api",
+    });
   });
 
   test("a moved root makes the object explicit", () => {
-    expect(entrypointObjectRef("zendesk_mcp/server.py", true, plain)).toBe(
-      "zendesk_mcp.server:app",
-    );
+    expect(entrypointObjectRef("zendesk_mcp/server.py", true, plain)).toEqual({
+      ok: true,
+      ref: "zendesk_mcp.server:app",
+    });
   });
 
   test("a factory after a moved root is written as the module alone", () => {
@@ -289,6 +308,19 @@ describe("entrypointObjectRef", () => {
         isDefault: true,
         factory: true,
       }),
-    ).toBe("pkg.wsgi");
+    ).toEqual({ ok: true, ref: "pkg.wsgi" });
+  });
+
+  test("fails when a needed module reference can't be written", () => {
+    const chosenObject = entrypointObjectRef("my app.py", false, api);
+    expect(chosenObject.ok).toBe(false);
+    expect(!chosenObject.ok && chosenObject.error).toContain(
+      "name the app object app",
+    );
+    const movedRoot = entrypointObjectRef("my.pkg/server.py", true, plain);
+    expect(movedRoot.ok).toBe(false);
+    expect(!movedRoot.ok && movedRoot.error).toContain(
+      "deploy from the entrypoint's own folder",
+    );
   });
 });

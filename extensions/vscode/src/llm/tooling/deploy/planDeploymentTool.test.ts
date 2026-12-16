@@ -57,6 +57,9 @@ vi.mock("src/interpreters", () => ({
     preferredRPath: "",
   })),
 }));
+vi.mock("./interpreterPaths", () => ({
+  selectedInterpreterPaths: vi.fn(() => ({ pythonPath: "/usr/bin/python3" })),
+}));
 vi.mock("src/toml", () => ({
   loadAllConfigurations: vi.fn(() => []),
   loadAllDeployments: vi.fn(() => []),

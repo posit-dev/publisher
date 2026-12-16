@@ -1,5 +1,8 @@
 // Copyright (C) 2026 by Posit Software, PBC.
 
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
 import { describe, expect, test, vi, beforeEach } from "vitest";
 import { CancellationToken, LanguageModelToolInvocationOptions } from "vscode";
 import { ContentType } from "src/api/types/configurations";
@@ -42,6 +45,9 @@ vi.mock("src/inspect/deployTarget", () => ({
     }),
   ),
 }));
+vi.mock("./interpreterPaths", () => ({
+  selectedInterpreterPaths: vi.fn(() => ({ pythonPath: "/usr/bin/python3" })),
+}));
 vi.mock("src/toml", () => ({
   writeConfigToFile: vi.fn(() => ({ configurationName: "app-ABCD" })),
   createDeploymentRecord: vi.fn(() => ({
@@ -70,7 +76,11 @@ vi.mock("src/extension", () => ({
   extensionSettings: { enableConnectCloud },
 }));
 
-import { DeployContentTool, DeployContentInput } from "./deployContentTool";
+import {
+  DeployContentTool,
+  DeployContentInput,
+  readEntrypointInput,
+} from "./deployContentTool";
 
 function makeTool(overrides: {
   credential?: unknown;
@@ -175,6 +185,7 @@ describe("DeployContentTool", () => {
       projectDir: expect.stringMatching(/[\\/]project$/),
       entrypoint: "app.py",
       relativeDir: "project",
+      pythonPath: "/usr/bin/python3",
     });
     expect(writeConfigToFile).toHaveBeenCalledWith(
       "app-ABCD",
@@ -550,9 +561,14 @@ describe("DeployContentTool", () => {
     );
 
     expect(resolveDeployTarget).toHaveBeenCalledWith(
-      expect.objectContaining({ projectDir: "repo/zendesk_mcp" }),
+      // The tool's directory input in the platform's form.
+      expect.objectContaining({ projectDir: path.join("repo", "zendesk_mcp") }),
       "/root",
-      { projectDir: "repo", entrypointObject: undefined },
+      {
+        projectDir: "repo",
+        entrypointObject: undefined,
+        pythonPath: "/usr/bin/python3",
+      },
     );
     expect(writeConfigToFile).toHaveBeenCalledWith(
       "app-ABCD",
@@ -593,5 +609,58 @@ describe("DeployContentTool", () => {
 
     expect(parse(res)).toEqual(needsObject);
     expect(writeConfigToFile).not.toHaveBeenCalled();
+  });
+});
+
+describe("readEntrypointInput", () => {
+  let tmp: string;
+  let absDir: string;
+
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "entrypoint input "));
+    absDir = path.join(tmp, "my repo", "pkg");
+    fs.mkdirSync(absDir, { recursive: true });
+    fs.writeFileSync(path.join(absDir, "server.py"), "");
+    return () => fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  test("a file in the directory is used as is", async () => {
+    expect(await readEntrypointInput("server.py", absDir, undefined)).toEqual({
+      file: "server.py",
+    });
+  });
+
+  test("planDeployment's configuredEntrypoint is read from the project root", async () => {
+    expect(
+      await readEntrypointInput(
+        "pkg.server:api",
+        absDir,
+        path.join(tmp, "my repo"),
+      ),
+    ).toEqual({ file: "server.py", entrypointObject: "api" });
+    expect(
+      await readEntrypointInput(
+        "pkg/server.py",
+        absDir,
+        path.join(tmp, "my repo"),
+      ),
+    ).toEqual({ file: "server.py" });
+  });
+
+  test("a module reference in the directory gives its object", async () => {
+    expect(await readEntrypointInput("server:app", absDir, undefined)).toEqual({
+      file: "server.py",
+      entrypointObject: "app",
+    });
+  });
+
+  test("Shiny Express names no object", async () => {
+    expect(
+      await readEntrypointInput(
+        "shiny.express.app:server_2e_py",
+        absDir,
+        undefined,
+      ),
+    ).toEqual({ file: "server.py" });
   });
 });
