@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- When you create a deployment for a Python app whose entrypoint is in a subfolder, Publisher asks which folder to deploy from: the entrypoint's own folder or one of its parents. Each choice lists the dependency files it holds (`requirements.txt`, `pyproject.toml`, `uv.lock`, `renv.lock`) and warns when it would break the entrypoint's imports, and Publisher preselects the folder those imports need. Deploying from a parent folder includes the app's folder and uses the dependency file found there, so an app inside a package, such as `src/my_pkg/server.py`, can use the package's other modules and the project's `requirements.txt`. The `planDeployment` and `deployContent` tools for assistants make the same choice and accept a `projectDir` to override it. R Shiny and Plumber apps must be at the top of what is deployed, so for an R app in a subfolder Publisher scans that folder for dependencies on each deploy instead of using a `renv.lock` in a parent folder. (#2832, #2868)
+- Publisher finds the app object in Flask, FastAPI, Dash, Shiny and Gradio entrypoints when it isn't named `app`, `application` or `demo`, and writes it in the entrypoint, e.g. `entrypoint = "main:api"`. When there's more than one candidate, you pick it from a list or type its name. The `deployContent` tool accepts an `entrypointObject`. (#2178)
+
+### Fixed
+
+- The "Deploy with Posit Publisher" button in the editor finds deployments whose configuration is in a parent folder of the file, and the project file list marks the entrypoint when it is in a subfolder or written as a module, such as `pkg.server:app`. (#2832)
+
 ## [2.14.0]
 
 ### Added
