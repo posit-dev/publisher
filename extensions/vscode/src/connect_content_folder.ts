@@ -101,6 +101,10 @@ export async function prepareConnectContentFolder(
     ),
   );
   const { data: content } = await api.contentDetails(ContentID(guid));
+  // Connect's own spelling of the GUID, whatever case the caller typed.
+  if (!isSafeID(content.guid)) {
+    throw new Error(`Invalid content GUID ${content.guid}`);
+  }
   if (!content.bundle_id) {
     throw new Error("Content has no active bundle");
   }
@@ -112,13 +116,13 @@ export async function prepareConnectContentFolder(
     storageDir,
     new URL(server).host.replace(/[^a-z0-9-]/g, "_"),
   );
-  const dir = path.join(serverDir, `${guid}__${content.bundle_id}`);
-  if (
-    await fs.access(dir).then(
+  const dir = path.join(serverDir, `${content.guid}__${content.bundle_id}`);
+  const dirExists = () =>
+    fs.access(dir).then(
       () => true,
       () => false,
-    )
-  ) {
+    );
+  if (await dirExists()) {
     logger.info(`Reusing existing Connect content folder ${dir}`);
     return dir;
   }
@@ -127,14 +131,19 @@ export async function prepareConnectContentFolder(
   const stagingDir = await fs.mkdtemp(path.join(serverDir, ".staging-"));
   try {
     const bundle = await api.downloadBundle(
-      ContentID(guid),
+      ContentID(content.guid),
       BundleID(content.bundle_id),
     );
     const files = await extractBundle(bundle, stagingDir);
-    await ensureDeploymentRecord(stagingDir, guid, content, credential, files);
+    await ensureDeploymentRecord(stagingDir, content, credential, files);
     await fs.rename(stagingDir, dir);
   } catch (error) {
     await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
+    // A concurrent open of the same content finished first: reuse its folder.
+    if (await dirExists()) {
+      logger.info(`Reusing existing Connect content folder ${dir}`);
+      return dir;
+    }
     throw error;
   }
   logger.info(`Prepared Connect content folder ${dir}`);
@@ -147,7 +156,6 @@ export async function prepareConnectContentFolder(
 // needed). Other bundled records would deploy into other content.
 async function ensureDeploymentRecord(
   dir: string,
-  guid: string,
   content: ContentDetailsDTO,
   credential: Credential,
   files: string[],
@@ -156,7 +164,7 @@ async function ensureDeploymentRecord(
   const matching = deployments.find(
     (d) =>
       !isContentRecordError(d) &&
-      d.id === guid &&
+      d.id === content.guid &&
       sameServerURL(d.serverUrl, credential.url),
   );
   await Promise.all(
@@ -194,7 +202,7 @@ async function ensureDeploymentRecord(
     serverUrl: credential.url,
     serverType: credential.serverType,
     configName,
-    contentId: guid,
+    contentId: content.guid,
     clientVersion: getExtensionVersion(),
   });
 

@@ -193,6 +193,53 @@ describe("handleConnectUri", () => {
     expect(commands.executeCommand).toHaveBeenCalledTimes(2);
   });
 
+  test("concurrent first opens of the same content both open the one folder and leave no staging folder", async () => {
+    await Promise.all([open(), open()]);
+
+    expect(
+      fs.readdirSync(path.join(storageDir, "connect_example_com")),
+    ).toEqual([`${GUID}__7`]);
+    expect(window.showErrorMessage).not.toHaveBeenCalled();
+    expect(commands.executeCommand).toHaveBeenCalledTimes(2);
+    expect(commands.executeCommand).toHaveBeenLastCalledWith(
+      "vscode.openFolder",
+      { fsPath: folder() },
+      { forceReuseWindow: true, forceNewWindow: false },
+    );
+  });
+
+  test("a GUID typed in another case than Connect's keeps the bundled record and the server's folder name", async () => {
+    const matching = recordToml(SERVER, GUID);
+    mockDownloadBundle.mockResolvedValue(
+      await makeBundle({
+        "manifest.json": MANIFEST,
+        ".posit/publish/mine.toml": HTML_CONFIG,
+        ".posit/publish/deployments/theirs.toml": matching,
+      }),
+    );
+
+    await open(connectUri(SERVER, GUID.toUpperCase()));
+
+    const dir = folder();
+    expect(tomlFiles(path.join(publishDir(dir), "deployments"))).toEqual([
+      "theirs.toml",
+    ]);
+    expect(
+      fs.readFileSync(
+        path.join(publishDir(dir), "deployments", "theirs.toml"),
+        "utf-8",
+      ),
+    ).toBe(matching);
+    expect(
+      fs.readdirSync(path.join(storageDir, "connect_example_com")),
+    ).toEqual([`${GUID}__7`]);
+    expect(commands.executeCommand).toHaveBeenCalledWith(
+      "vscode.openFolder",
+      { fsPath: dir },
+      { forceReuseWindow: true, forceNewWindow: false },
+    );
+  });
+
   test("a bundle's single config and matching record are used untouched, other records are dropped", async () => {
     const matching = recordToml(`${SERVER}/`, GUID);
     mockDownloadBundle.mockResolvedValue(
