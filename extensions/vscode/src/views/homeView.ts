@@ -31,6 +31,7 @@ import {
   ContentRecord,
   EventStreamMessage,
   FileAction,
+  entrypointFile,
   PreContentRecord,
   isConfigurationError,
   isContentRecord,
@@ -59,7 +60,7 @@ import {
 } from "@posit-dev/connect-cloud-api";
 import { connectAPIOptionsFromCredential } from "src/credentials/service";
 import { storeCredential } from "src/credentials/storage";
-import { entrypointDeploysFile } from "src/inspect/detectors/rshiny";
+import { ancestorDirs, configDeploysFile } from "src/utils/entrypointPaths";
 import {
   includeFile as includeFileInConfig,
   updateFileList as updateFileListInConfig,
@@ -2299,7 +2300,7 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
   private async showDeploymentQuickPick(
     contentRecordsSubset?: AllContentRecordTypes[],
     projectDir?: string,
-    entrypointFile?: string,
+    entrypointName?: string,
     existingConfig?: Configuration,
   ): Promise<PublishProcessParams | undefined> {
     try {
@@ -2404,14 +2405,22 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
           problem = true;
         }
 
+        // Show the entrypoint as a file path, even when it is a module
+        // reference such as `pkg.server:app`.
+        const configEntrypoint =
+          config && !isConfigurationError(config)
+            ? (entrypointFile(config.configuration)
+                ?.split("/")
+                .join(path.sep) ?? config.configuration.entrypoint)
+            : undefined;
         if (isRelativePathRoot(contentRecord.projectDir)) {
-          if (config && !isConfigurationError(config)) {
-            details.push(config.configuration.entrypoint);
+          if (configEntrypoint !== undefined) {
+            details.push(configEntrypoint);
           }
         } else {
-          if (config && !isConfigurationError(config)) {
+          if (configEntrypoint !== undefined) {
             details.push(
-              `${contentRecord.projectDir}${path.sep}${config.configuration.entrypoint}`,
+              `${contentRecord.projectDir}${path.sep}${configEntrypoint}`,
             );
           } else {
             details.push(`${contentRecord.projectDir}${path.sep}`);
@@ -2487,7 +2496,7 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
         return this.showNewDeploymentMultiStep(
           Views.HomeView,
           projectDir,
-          entrypointFile,
+          entrypointName,
           existingConfig,
         );
       }
@@ -2842,7 +2851,24 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
     if (entrypointDir === undefined) {
       return undefined;
     }
-    const entrypointFile = configFile ? undefined : uriUtils.basename(uri);
+    const entrypointName = configFile ? undefined : uriUtils.basename(uri);
+    // The entrypoint's path relative to the workspace root, forward slashes.
+    const entrypointRelPath =
+      entrypointName === undefined
+        ? undefined
+        : path.posix.join(
+            entrypointDir.split(path.sep).join("/"),
+            entrypointName,
+          );
+
+    // A configuration's project directory can be a parent of its entrypoint's
+    // folder, so for an entrypoint we look in each folder up to the workspace
+    // root. A configuration file belongs to its own folder only.
+    const searchDirs = configFile
+      ? [entrypointDir]
+      : ancestorDirs(entrypointDir);
+    const configKey = (projectDir: string, configName: string) =>
+      `${path.normalize(projectDir)}\0${configName}`;
 
     await this.refreshAll(true, true);
 
@@ -2850,8 +2876,8 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
     // use them (contentRecords, credentials and configs)
     await this.initComplete;
 
-    // get all of the deployments for projectDir
-    // get the configs which are filtered for the entrypoint in that projectDir
+    // get all of the deployments for each searched projectDir
+    // get the configs which are filtered for the entrypoint in those projectDirs
     // determine a list of deployments that use those filtered configs
 
     const contentRecordList: (ContentRecord | PreContentRecord)[] = [];
@@ -2861,15 +2887,17 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
         if (!root) {
           return;
         }
-        const allRecords = await loadAllDeployments(entrypointDir, root);
-        const contentRecords = allRecords.map((record) =>
-          recordAddConnectCloudUrlParams(record, env.appName),
-        );
-        contentRecords.forEach((cfg) => {
-          if (!isContentRecordError(cfg)) {
-            contentRecordList.push(cfg);
-          }
-        });
+        for (const dir of searchDirs) {
+          const allRecords = await loadAllDeployments(dir, root);
+          const contentRecords = allRecords.map((record) =>
+            recordAddConnectCloudUrlParams(record, env.appName),
+          );
+          contentRecords.forEach((cfg) => {
+            if (!isContentRecordError(cfg)) {
+              contentRecordList.push(cfg);
+            }
+          });
+        }
       } catch (error: unknown) {
         const summary = getSummaryStringFromError(
           "handleFileInitiatedDeploymentSelection, loadAllDeployments",
@@ -2889,18 +2917,27 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
         if (!root) {
           return;
         }
-        const allConfigs = await loadAllConfigurations(entrypointDir, root);
-        allConfigs.forEach((cfg) => {
-          if (
-            !isConfigurationError(cfg) &&
-            (configFile
-              ? cfg.configurationName === configFile.configName
-              : entrypointFile !== undefined &&
-                entrypointDeploysFile(cfg.configuration, entrypointFile))
-          ) {
-            configMap.set(cfg.configurationName, cfg);
-          }
-        });
+        for (const dir of searchDirs) {
+          const allConfigs = await loadAllConfigurations(dir, root);
+          allConfigs.forEach((cfg) => {
+            if (
+              !isConfigurationError(cfg) &&
+              (configFile
+                ? cfg.configurationName === configFile.configName
+                : entrypointRelPath !== undefined &&
+                  configDeploysFile(
+                    cfg.configuration,
+                    cfg.projectDir,
+                    entrypointRelPath,
+                  ))
+            ) {
+              configMap.set(
+                configKey(cfg.projectDir, cfg.configurationName),
+                cfg,
+              );
+            }
+          });
+        }
       } catch (error: unknown) {
         const summary = getSummaryStringFromError(
           "handleFileInitiatedDeploymentSelection, loadAllConfigurations",
@@ -2929,13 +2966,13 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
     // their entrypoint recorded.
     const compatibleContentRecords: (ContentRecord | PreContentRecord)[] = [];
     contentRecordList.forEach((cfg) => {
-      if (configMap.get(cfg.configurationName)) {
+      if (configMap.get(configKey(cfg.projectDir, cfg.configurationName))) {
         compatibleContentRecords.push(cfg);
       }
     });
 
     const existingConfig = configFile
-      ? configMap.get(configFile.configName)
+      ? configMap.get(configKey(entrypointDir, configFile.configName))
       : undefined;
     if (configFile && !existingConfig) {
       window.showErrorMessage(
@@ -2950,7 +2987,7 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
       const selected = await this.showNewDeploymentMultiStep(
         Views.HomeView,
         entrypointDir,
-        entrypointFile,
+        entrypointName,
         existingConfig,
       );
       return selected;
@@ -3017,7 +3054,7 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
       const selected = await this.showDeploymentQuickPick(
         compatibleContentRecords,
         entrypointDir,
-        entrypointFile,
+        entrypointName,
         existingConfig,
       );
       return selected;
