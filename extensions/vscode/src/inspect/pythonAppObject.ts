@@ -455,6 +455,27 @@ export type ChosenAppObject = {
 };
 
 /**
+ * The object a choice settles on without asking, or undefined when the user
+ * has to pick.
+ */
+export function automaticAppObject(
+  choice: AppObjectChoice,
+): ChosenAppObject | undefined {
+  switch (choice.kind) {
+    case "default":
+      return {
+        object: choice.object,
+        isDefault: true,
+        factory: choice.factory,
+      };
+    case "auto":
+      return { object: choice.object, isDefault: false, factory: false };
+    case "pick":
+      return undefined;
+  }
+}
+
+/**
  * The value to store in `entrypointObjectRef` for import-based content, or
  * undefined to leave the entrypoint as a file name.
  *

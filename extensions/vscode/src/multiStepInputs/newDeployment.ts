@@ -86,6 +86,7 @@ import {
 } from "src/inspect/projectRoot";
 import {
   AppObjectChoice,
+  automaticAppObject,
   ChosenAppObject,
   chooseAppObject,
   entrypointObjectRef,
@@ -998,24 +999,12 @@ export async function newDeployment(
         ),
     );
     data.appObjectChoice = choice;
-    switch (choice.kind) {
-      case "default":
-        applyAppObject({
-          object: choice.object,
-          isDefault: true,
-          factory: choice.factory,
-        });
-        return false;
-      case "auto":
-        applyAppObject({
-          object: choice.object,
-          isDefault: false,
-          factory: false,
-        });
-        return false;
-      case "pick":
-        return true;
+    const chosen = automaticAppObject(choice);
+    if (chosen) {
+      applyAppObject(chosen);
+      return false;
     }
+    return true;
   }
 
   // ***************************************************************

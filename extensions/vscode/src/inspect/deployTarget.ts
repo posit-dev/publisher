@@ -18,6 +18,7 @@ import {
   listProjectRootCandidates,
 } from "./projectRoot";
 import {
+  automaticAppObject,
   ChosenAppObject,
   chooseAppObject,
   entrypointObjectRef,
@@ -137,26 +138,20 @@ export async function resolveDeployTarget(
       options.pythonPath,
     );
     const choice = chooseAppObject(targetConfig.type, info);
-    switch (choice.kind) {
-      case "default":
-        chosen = {
-          object: choice.object,
-          isDefault: true,
-          factory: choice.factory,
-        };
-        break;
-      case "auto":
-        chosen = { object: choice.object, isDefault: false, factory: false };
-        break;
-      case "pick":
-        return {
-          status: "needs-entrypoint-object",
-          message:
-            `Could not tell which object in ${relEntrypoint} is the app. Pass entrypointObject explicitly.` +
-            (choice.factoryProblem ? ` ${choice.factoryProblem}` : ""),
-          candidates: choice.candidates.map((c) => c.name),
-        };
+    const automatic = automaticAppObject(choice);
+    if (!automatic) {
+      return {
+        status: "needs-entrypoint-object",
+        message:
+          `Could not tell which object in ${relEntrypoint} is the app. Pass entrypointObject explicitly.` +
+          (choice.kind === "pick" && choice.factoryProblem
+            ? ` ${choice.factoryProblem}`
+            : ""),
+        candidates:
+          choice.kind === "pick" ? choice.candidates.map((c) => c.name) : [],
+      };
     }
+    chosen = automatic;
   }
 
   const targetFile = entrypointFile(targetConfig) ?? file;
