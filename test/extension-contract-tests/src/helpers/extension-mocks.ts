@@ -100,11 +100,6 @@ vi.mock("src/llm", () => ({
   registerLLMTooling: vi.fn(),
 }));
 
-vi.mock("src/connect_content_fs", () => ({
-  clearConnectContentBundleForUri: vi.fn(),
-  registerConnectContentFileSystem: vi.fn(() => ({ dispose: vi.fn() })),
-}));
-
 vi.mock("src/open_connect", () => ({
   handleConnectUri: vi.fn(),
   promptOpenConnectContent: vi.fn(() => Promise.resolve()),

@@ -3,13 +3,17 @@
 import { Uri, commands, window, workspace } from "vscode";
 import { logger } from "./logging";
 import {
-  clearConnectContentBundle,
-  connectContentUri,
   normalizeServerUrl,
-} from "./connect_content_fs";
+  prepareConnectContentFolder,
+} from "./connect_content_folder";
+import { PublisherState } from "./state";
+import { describeError } from "./utils/errors";
 
 // Provide a UI entrypoint to open Connect content by server URL and GUID.
-export async function promptOpenConnectContent() {
+export async function promptOpenConnectContent(
+  storageDir: string,
+  publisherStateReady: Promise<PublisherState>,
+) {
   const serverUrlInput = await window.showInputBox({
     prompt: "Connect server URL",
     ignoreFocusOut: true,
@@ -36,11 +40,17 @@ export async function promptOpenConnectContent() {
       path: "/connect",
       query: `server=${encodeURIComponent(serverUrl)}&content=${encodeURIComponent(contentGuid)}`,
     }),
+    storageDir,
+    publisherStateReady,
   );
 }
 
-// Validate a connect URI and open the content in the current window.
-export async function handleConnectUri(uri: Uri) {
+// Validate a connect URI and open the content's project folder in the current window.
+export async function handleConnectUri(
+  uri: Uri,
+  storageDir: string,
+  publisherStateReady: Promise<PublisherState>,
+) {
   logger.info(`handleConnectUri start for ${uri.toString()}`);
   if (uri.path !== "/connect") {
     logger.info(`Ignoring unsupported URI: ${uri.toString()}`);
@@ -55,43 +65,33 @@ export async function handleConnectUri(uri: Uri) {
     return;
   }
 
-  try {
-    logger.info(
-      `Opening Connect content ${content} on ${normalizedServer}. Clearing any cached bundle.`,
+  if (!workspace.isTrusted) {
+    await window.showErrorMessage(
+      "Publisher is disabled in Restricted Mode. Open this link from a trusted or empty window to open Connect content.",
     );
-    clearConnectContentBundle(normalizedServer, content);
-    const workspaceUri = connectContentUri(normalizedServer, content);
+    return;
+  }
 
-    const workspaceFolders = workspace.workspaceFolders ?? [];
-    if (workspaceFolders.length === 0) {
-      logger.info("No workspace folders open; using vscode.openFolder");
-      await commands.executeCommand("vscode.openFolder", workspaceUri, {
-        forceReuseWindow: true,
-        forceNewWindow: false,
-      });
-    } else {
-      logger.info(
-        "Replacing current workspace folders with connect-content workspace",
-      );
-      const success = workspace.updateWorkspaceFolders(
-        0,
-        workspaceFolders.length,
-        { uri: workspaceUri },
-      );
-      if (!success) {
-        logger.info(
-          "updateWorkspaceFolders failed; falling back to vscode.openFolder",
-        );
-        await commands.executeCommand("vscode.openFolder", workspaceUri, {
-          forceReuseWindow: true,
-          forceNewWindow: false,
-        });
-      }
-    }
+  try {
+    logger.info(`Opening Connect content ${content} on ${normalizedServer}.`);
+    const dir = await prepareConnectContentFolder(
+      storageDir,
+      publisherStateReady,
+      normalizedServer,
+      content,
+    );
+    // Publisher only works in single-folder windows, so never add a workspace folder.
+    await commands.executeCommand("vscode.openFolder", Uri.file(dir), {
+      forceReuseWindow: true,
+      forceNewWindow: false,
+    });
     logger.info(`Opened Connect content ${content} from ${normalizedServer}.`);
   } catch (error) {
     logger.error(
       `Failed to open Connect content ${content} from ${normalizedServer}: ${error}`,
+    );
+    await window.showErrorMessage(
+      `Unable to open Connect content ${content}: ${describeError(error)}`,
     );
   }
 }

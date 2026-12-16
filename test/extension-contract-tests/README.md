@@ -15,20 +15,19 @@ No Go binary, no HTTP server, no network. Tests run entirely in-process using Vi
 
 Each test file captures the contract between extension code and the VSCode/Positron API surface:
 
-| Test File               | Extension Source            | APIs Validated                                                                       |
-| ----------------------- | --------------------------- | ------------------------------------------------------------------------------------ |
-| `positron-settings`     | `utils/positronSettings.ts` | `workspace.getConfiguration("positron.r")`                                           |
-| `extension-settings`    | `extension.ts`              | `workspace.getConfiguration("positPublisher")`                                       |
-| `dialogs`               | `dialogs.ts`                | `window.showInformationMessage` (modal), `l10n.t`                                    |
-| `window-utils`          | `utils/window.ts`           | `window.showErrorMessage`, `withProgress`, `createTerminal`                          |
-| `interpreter-discovery` | `utils/vscode.ts`           | `commands.executeCommand`, `workspace.getConfiguration`, Positron runtime            |
-| `file-watchers`         | `watchers.ts`               | `workspace.createFileSystemWatcher`, `RelativePattern`                               |
-| `llm-tools`             | `llm/index.ts`              | `lm.registerTool`                                                                    |
-| `open-connect`          | `open_connect.ts`           | `window.showInputBox`, `workspace.updateWorkspaceFolders`, `commands.executeCommand` |
-| `auth-provider`         | `authProvider.ts`           | `authentication.registerAuthenticationProvider`                                      |
-| `connect-filesystem`    | `connect_content_fs.ts`     | `workspace.registerFileSystemProvider`, `FileSystemError`                            |
-| `document-tracker`      | `entrypointTracker.ts`      | Editor/document change events, `commands.executeCommand("setContext")`               |
-| `activation`            | `extension.ts`              | `activate()` wiring: trust, URI handler, commands, contexts                          |
+| Test File               | Extension Source            | APIs Validated                                                            |
+| ----------------------- | --------------------------- | ------------------------------------------------------------------------- |
+| `positron-settings`     | `utils/positronSettings.ts` | `workspace.getConfiguration("positron.r")`                                |
+| `extension-settings`    | `extension.ts`              | `workspace.getConfiguration("positPublisher")`                            |
+| `dialogs`               | `dialogs.ts`                | `window.showInformationMessage` (modal), `l10n.t`                         |
+| `window-utils`          | `utils/window.ts`           | `window.showErrorMessage`, `withProgress`, `createTerminal`               |
+| `interpreter-discovery` | `utils/vscode.ts`           | `commands.executeCommand`, `workspace.getConfiguration`, Positron runtime |
+| `file-watchers`         | `watchers.ts`               | `workspace.createFileSystemWatcher`, `RelativePattern`                    |
+| `llm-tools`             | `llm/index.ts`              | `lm.registerTool`                                                         |
+| `open-connect`          | `open_connect.ts`           | `window.showInputBox`, `commands.executeCommand`                          |
+| `auth-provider`         | `authProvider.ts`           | `authentication.registerAuthenticationProvider`                           |
+| `document-tracker`      | `entrypointTracker.ts`      | Editor/document change events, `commands.executeCommand("setContext")`    |
+| `activation`            | `extension.ts`              | `activate()` wiring: trust, URI handler, commands, contexts               |
 
 ## Mock design
 

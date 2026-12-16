@@ -24,7 +24,7 @@ import { ScriptLanguage } from "./helpers/quartoScriptFrontmatter";
 
 export type { ScriptLanguage };
 
-const CONFIG_SCHEMA_URL =
+export const CONFIG_SCHEMA_URL =
   "https://cdn.posit.co/publisher/schemas/posit-publishing-schema-v3.json";
 
 // Convert a raw PartialConfig alternative into a ConfigurationDetails.

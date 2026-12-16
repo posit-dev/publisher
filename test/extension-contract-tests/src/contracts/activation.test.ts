@@ -72,7 +72,7 @@ describe("activation contract", () => {
       // onDidGrantWorkspaceTrust should be subscribed
       expect(workspace.onDidGrantWorkspaceTrust).toHaveBeenCalledTimes(1);
       // registerCommand should NOT have been called for internal commands
-      // (only registerConnectContentFileSystem and registerUriHandler run immediately)
+      // (only registerUriHandler runs immediately)
       const registerCalls = vi.mocked(commands.registerCommand).mock.calls;
       const internalCommands = registerCalls.filter((c) => c[0] !== undefined);
       // No commands should be registered yet (they happen in initializeExtension)
@@ -89,17 +89,6 @@ describe("activation contract", () => {
       expect(window.registerUriHandler).toHaveBeenCalledWith(
         expect.objectContaining({ handleUri: expect.any(Function) }),
       );
-    });
-  });
-
-  describe("connect-content filesystem", () => {
-    it("registers the connect-content file system on activation", async () => {
-      const { registerConnectContentFileSystem } =
-        await import("src/connect_content_fs");
-      const context = createMockContext();
-      activate(context);
-
-      expect(registerConnectContentFileSystem).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -161,17 +150,6 @@ describe("activation contract", () => {
         (c) => c[1] === "posit.publish.initialization.inProgress",
       );
       expect(initCalls.some((c) => c[2] === "false")).toBe(true);
-    });
-  });
-
-  describe("workspace folder change listener", () => {
-    it("subscribes to workspace.onDidChangeWorkspaceFolders", async () => {
-      const context = createMockContext();
-      workspace.isTrusted = true;
-
-      await activateAndFlush(context);
-
-      expect(workspace.onDidChangeWorkspaceFolders).toHaveBeenCalledTimes(1);
     });
   });
 
