@@ -9,33 +9,24 @@
 // This module has no Node or VSCode dependencies so that the webview can use
 // it too.
 
+import { ContentType } from "./configurations";
+
 const SHINY_EXPRESS_PREFIX = "shiny.express.app:";
 
-// Extensions that mark an entrypoint as a file path rather than a dotted
-// module name.
-const FILE_EXTENSIONS = new Set([
-  "cjs",
-  "cts",
-  "htm",
-  "html",
-  "ipynb",
-  "js",
-  "json",
-  "md",
-  "mjs",
-  "mts",
-  "py",
-  "qmd",
-  "r",
-  "rmd",
-  "ts",
-  "yaml",
-  "yml",
-]);
+// Python content that Connect loads by importing `module[:object]` from the
+// project directory. Its entrypoint can be a module reference rather than a
+// file path.
+const IMPORT_BASED_PYTHON_TYPES: ContentType[] = [
+  ContentType.PYTHON_DASH,
+  ContentType.PYTHON_FASTAPI,
+  ContentType.PYTHON_FLASK,
+  ContentType.PYTHON_GRADIO,
+  ContentType.PYTHON_SHINY,
+];
 
-// A dotted module name such as `pkg.mod`. Parts need not be identifiers;
-// see fileToModule.
-const DOTTED_MODULE_RE = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$/;
+export function isImportBasedPythonType(type: ContentType): boolean {
+  return IMPORT_BASED_PYTHON_TYPES.includes(type);
+}
 
 // Characters that are not valid in a Python identifier are written as
 // `_<hex code>_` in a Shiny Express entrypoint, and so is a leading digit.
@@ -61,15 +52,6 @@ function unescapeShinyExpress(escaped: string): string {
   return escaped.replace(/_([0-9a-fA-F]+)_/g, (_match, hex: string) =>
     String.fromCharCode(parseInt(hex, 16)),
   );
-}
-
-function hasFileExtension(entrypoint: string): boolean {
-  const base = entrypoint.slice(entrypoint.lastIndexOf("/") + 1);
-  const dot = base.lastIndexOf(".");
-  if (dot <= 0) {
-    return false;
-  }
-  return FILE_EXTENSIONS.has(base.slice(dot + 1).toLowerCase());
 }
 
 /**
@@ -106,12 +88,14 @@ export function fileToModule(relPath: string): string | undefined {
  * Handles:
  *
  * - file paths: `app.py`, `sub/app.py`;
- * - module references: `pkg.mod` and `pkg.mod:obj` both give `pkg/mod.py`;
+ * - for Flask, FastAPI, Dash, Shiny and Gradio, module references: `app`
+ *   gives `app.py`, and `pkg.mod` and `pkg.mod:obj` both give `pkg/mod.py`;
  * - Shiny Express: `shiny.express.app:<escaped path>` gives the unescaped path.
  *
  * Returns undefined when there is no entrypoint.
  */
 export function entrypointFile(config: {
+  type: ContentType;
   entrypoint?: string;
 }): string | undefined {
   const entrypoint = config.entrypoint?.trim();
@@ -121,24 +105,15 @@ export function entrypointFile(config: {
   if (isShinyExpressEntrypoint(entrypoint)) {
     return unescapeShinyExpress(entrypoint.slice(SHINY_EXPRESS_PREFIX.length));
   }
-
-  const colon = entrypoint.indexOf(":");
-  if (colon > 0) {
-    let moduleName = entrypoint.slice(0, colon);
-    // Connect strips a trailing `.py` from the module part.
-    if (moduleName.endsWith(".py")) {
-      moduleName = moduleName.slice(0, -3);
-    }
-    return moduleToFile(moduleName);
-  }
-
   const normalized = entrypoint.replace(/\\/g, "/").replace(/^\.\//, "");
-  if (
-    !normalized.includes("/") &&
-    !hasFileExtension(normalized) &&
-    DOTTED_MODULE_RE.test(normalized)
-  ) {
-    return moduleToFile(normalized);
+  if (!isImportBasedPythonType(config.type)) {
+    return normalized;
   }
-  return normalized;
+  const colon = normalized.indexOf(":");
+  const moduleName = colon > 0 ? normalized.slice(0, colon) : normalized;
+  // A file path, or a module written with Connect's optional `.py` suffix.
+  if (moduleName.endsWith(".py") || moduleName.includes("/")) {
+    return moduleName;
+  }
+  return moduleToFile(moduleName);
 }

@@ -1,6 +1,7 @@
 // Copyright (C) 2026 by Posit Software, PBC.
 
 import { describe, expect, test } from "vitest";
+import { ContentType } from "./configurations";
 import {
   entrypointFile,
   fileToModule,
@@ -17,13 +18,7 @@ describe("entrypointFile", () => {
     ["sub/app.py", "sub/app.py"],
     ["./sub/app.py", "sub/app.py"],
     ["sub\\app.py", "sub/app.py"],
-    ["report.qmd", "report.qmd"],
-    ["index.html", "index.html"],
-    ["app.R", "app.R"],
-    ["my report.Rmd", "my report.Rmd"],
-    ["_quarto.yml", "_quarto.yml"],
-    [".", "."],
-    ["app", "app"],
+    ["app", "app.py"],
     ["pkg.mod", "pkg/mod.py"],
     ["my-pkg.mod", "my-pkg/mod.py"],
     ["pkg.mod:obj", "pkg/mod.py"],
@@ -33,8 +28,24 @@ describe("entrypointFile", () => {
     ["zendesk_mcp.server:app", "zendesk_mcp/server.py"],
     ["shiny.express.app:app_2e_py", "app.py"],
     ["shiny.express.app:sub_2f_my_20_app_2e_py", "sub/my app.py"],
-  ])("%s -> %s", (entrypoint, expected) => {
-    expect(entrypointFile({ entrypoint })).toBe(expected);
+  ])("Flask: %s -> %s", (entrypoint, expected) => {
+    expect(entrypointFile({ type: ContentType.PYTHON_FLASK, entrypoint })).toBe(
+      expected,
+    );
+  });
+
+  test.each([
+    ["report.qmd", ContentType.QUARTO],
+    ["index.html", ContentType.HTML],
+    ["app.R", ContentType.R_SHINY],
+    ["my report.Rmd", ContentType.RMD],
+    ["report.Rmarkdown", ContentType.QUARTO],
+    ["_quarto.yml", ContentType.QUARTO],
+    ["notes.txt", ContentType.HTML],
+    ["sub/app.py", ContentType.PYTHON_STREAMLIT],
+    [".", ContentType.QUARTO],
+  ])("%s (%s) is a file path", (entrypoint, type) => {
+    expect(entrypointFile({ type, entrypoint })).toBe(entrypoint);
   });
 });
 
@@ -53,7 +64,12 @@ describe("shinyExpressEntrypoint", () => {
 
   test("round-trips through entrypointFile", () => {
     for (const p of ["app.py", "a b/c-d.py", "x/y/z_1.py", "9lives.py"]) {
-      expect(entrypointFile({ entrypoint: shinyExpressEntrypoint(p) })).toBe(p);
+      expect(
+        entrypointFile({
+          type: ContentType.PYTHON_SHINY,
+          entrypoint: shinyExpressEntrypoint(p),
+        }),
+      ).toBe(p);
     }
   });
 
