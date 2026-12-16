@@ -6,7 +6,6 @@ import {
   entrypointFile,
   fileToModule,
   isShinyExpressEntrypoint,
-  moduleToFile,
   shinyExpressEntrypoint,
 } from "./entrypoint";
 
@@ -80,11 +79,6 @@ describe("shinyExpressEntrypoint", () => {
 });
 
 describe("module conversions", () => {
-  test("moduleToFile", () => {
-    expect(moduleToFile("app")).toBe("app.py");
-    expect(moduleToFile("a.b.c")).toBe("a/b/c.py");
-  });
-
   test("fileToModule", () => {
     expect(fileToModule("app.py")).toBe("app");
     expect(fileToModule("a/b/c.py")).toBe("a.b.c");

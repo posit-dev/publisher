@@ -5,9 +5,11 @@ import { ContentType } from "src/api/types/configurations";
 import { entrypointFile } from "src/api/types/entrypoint";
 import { entrypointDeploysFile } from "src/inspect/detectors/rshiny";
 
-// Workspace-relative paths in this module use forward slashes, with "." for
-// the workspace root.
-function toPosix(p: string): string {
+/**
+ * Write a relative path with forward slashes, normalized, with "." for an
+ * empty path. Workspace-relative paths in this module use this form.
+ */
+export function toPosix(p: string): string {
   const posix = p.split(path.sep).join("/").replace(/\\/g, "/");
   return path.posix.normalize(posix || ".");
 }

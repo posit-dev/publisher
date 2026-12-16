@@ -32,9 +32,6 @@ import {
   getContentTypeLabel,
   Credential,
   entrypointFile,
-  fileToModule,
-  isImportBasedPythonType,
-  isShinyExpressEntrypoint,
   FileAction,
   PreContentRecord,
   ProductName,
@@ -82,18 +79,17 @@ import {
 } from "src/inspect";
 import {
   canMoveProjectRoot,
-  describeProjectRootCandidate,
   listProjectRootCandidates,
 } from "src/inspect/projectRoot";
 import {
   AppObjectChoice,
-  automaticAppObject,
+  appObjectChoiceFor,
   ChosenAppObject,
-  chooseAppObject,
-  entrypointObjectRef,
   isValidAppObject,
-  readModuleInfo,
+  moduleRefProblem,
+  withAppObject,
 } from "src/inspect/pythonAppObject";
+import { toPosix } from "src/utils/entrypointPaths";
 import { planManualContentTypeItems } from "src/inspect/manualContentTypeRanking";
 import {
   hasQuartoScriptFrontmatter,
@@ -184,16 +180,14 @@ export async function newDeployment(
     // once the final title is known (see inputTitle and the Quarto
     // frontmatter insertion below).
     scriptLanguage?: ScriptLanguage;
-    // The inspection result rebuilt against a project root above the
-    // entrypoint's folder, when the user picked one (see inputProjectRoot).
-    rebasedResult?: ConfigurationInspectionResult;
     // The workspace-relative project root last picked, with forward slashes.
     projectRoot?: string;
     // The app object decision for import-based Python content (see
     // prepareAppObject).
     appObjectChoice?: AppObjectChoice;
-    // The result to write: inspectionResult, or rebasedResult, with the app
-    // object applied.
+    // The result to write: inspectionResult, rebuilt against the project
+    // root the user picked (see inputProjectRoot), with the app object
+    // applied.
     finalResult?: ConfigurationInspectionResult;
   };
   type NewDeploymentData = {
@@ -921,13 +915,13 @@ export async function newDeployment(
   async function nextStepAfterContentType(
     state: MultiStepState,
   ): Promise<InputStep | undefined> {
-    newDeploymentData.entrypoint.rebasedResult = undefined;
-    newDeploymentData.entrypoint.finalResult = undefined;
-    newDeploymentData.entrypoint.appObjectChoice = undefined;
+    const data = newDeploymentData.entrypoint;
+    data.finalResult = data.inspectionResult;
+    data.appObjectChoice = undefined;
     if (needsProjectRootStep()) {
       return pushStep(step.INPUT_PROJECT_ROOT, state);
     }
-    newDeploymentData.entrypoint.projectRoot = undefined;
+    data.projectRoot = undefined;
     return await nextStepAfterProjectRoot(state);
   }
 
@@ -944,35 +938,29 @@ export async function newDeployment(
     );
   }
 
-  // Record the chosen app object in the final inspection result. Shows an
-  // error and returns false when the entrypoint can't name that object.
-  const applyAppObject = (chosen: ChosenAppObject | undefined): boolean => {
-    const data = newDeploymentData.entrypoint;
-    const base = data.rebasedResult ?? data.inspectionResult;
-    if (!base) {
-      return true;
-    }
-    if (!chosen) {
-      data.finalResult = base;
-      return true;
-    }
-    const relPath = entrypointFile(base.configuration) ?? "";
-    const objectRef = entrypointObjectRef(
-      relPath,
-      Boolean(data.rebasedResult),
-      chosen,
+  // Whether the user picked a project root above the entrypoint's folder.
+  const rootMoved = (): boolean => {
+    const { inspectionResult, finalResult } = newDeploymentData.entrypoint;
+    return Boolean(
+      inspectionResult &&
+      finalResult &&
+      toPosix(finalResult.projectDir) !== toPosix(inspectionResult.projectDir),
     );
-    if (!objectRef.ok) {
-      window.showErrorMessage(objectRef.error);
+  };
+
+  // Apply the chosen app object to finalResult. Shows an error and returns
+  // false when the entrypoint can't name that object.
+  const applyAppObject = (chosen: ChosenAppObject): boolean => {
+    const data = newDeploymentData.entrypoint;
+    if (!data.finalResult) {
+      return true;
+    }
+    const applied = withAppObject(data.finalResult, rootMoved(), chosen);
+    if (!applied.ok) {
+      window.showErrorMessage(applied.error);
       return false;
     }
-    data.finalResult = {
-      projectDir: base.projectDir,
-      configuration: {
-        ...base.configuration,
-        entrypointObjectRef: objectRef.ref,
-      },
-    };
+    data.finalResult = applied.result;
     return true;
   };
 
@@ -983,45 +971,35 @@ export async function newDeployment(
   // in the entrypoint (see applyAppObject).
   async function prepareAppObject(): Promise<"ready" | "pick" | "failed"> {
     const data = newDeploymentData.entrypoint;
-    const base = data.rebasedResult ?? data.inspectionResult;
+    const result = data.finalResult;
     const root = workspaces.path();
-    const relPath = relEntrypointPath();
-    if (
-      !base ||
-      !root ||
-      !relPath ||
-      !isImportBasedPythonType(base.configuration.type) ||
-      (base.configuration.entrypointObjectRef !== undefined &&
-        isShinyExpressEntrypoint(base.configuration.entrypointObjectRef))
-    ) {
-      applyAppObject(undefined);
+    if (!result || !root) {
       return "ready";
     }
-    const type = base.configuration.type;
     const choice = await showProgress(
       "Scanning::newDeployment",
       viewId,
       async () =>
-        chooseAppObject(
-          type,
-          await readModuleInfo(
-            path.join(root, ...relPath.split("/")),
-            lastInspectionContext?.pythonPath,
-          ),
+        await appObjectChoiceFor(
+          result,
+          root,
+          lastInspectionContext?.pythonPath,
         ),
     );
     data.appObjectChoice = choice;
-    const chosen = automaticAppObject(choice);
-    if (chosen) {
-      return applyAppObject(chosen) ? "ready" : "failed";
+    if (!choice) {
+      return "ready";
+    }
+    if (choice.kind === "chosen") {
+      return applyAppObject(choice.chosen) ? "ready" : "failed";
     }
     // Whatever the user picks is written as `module:object`, so don't offer
     // a choice that can't be written.
-    const relFile = entrypointFile(base.configuration) ?? relPath;
-    if (fileToModule(relFile) === undefined) {
-      window.showErrorMessage(
-        `Connect can't import ${relFile} as a module, because a folder or file name in its path contains a dot, a colon or a space, so it can only serve an app object named app. Rename the file, or name the app object app.`,
-      );
+    const problem = moduleRefProblem(
+      entrypointFile(result.configuration) ?? "",
+    );
+    if (problem) {
+      window.showErrorMessage(problem);
       return "failed";
     }
     return "pick";
@@ -1054,7 +1032,9 @@ export async function newDeployment(
 
     const items: QuickPickItemWithRelDir[] = choice.candidates.map(
       (candidate) => {
-        const { description, detail } = describeProjectRootCandidate(candidate);
+        const description = candidate.dependencyFiles.length
+          ? candidate.dependencyFiles.join(", ")
+          : "no dependency files";
         const isWorkspaceRoot = candidate.relDir === ".";
         return {
           iconPath: new ThemeIcon(isWorkspaceRoot ? "root-folder" : "folder"),
@@ -1065,7 +1045,9 @@ export async function newDeployment(
             candidate.relDir === entryDir
               ? `entrypoint's folder · ${description}`
               : description,
-          detail,
+          detail: candidate.brokenImports.length
+            ? `$(warning) imports would break: ${candidate.brokenImports.join(", ")}`
+            : undefined,
           relDir: candidate.relDir,
         };
       },
@@ -1094,10 +1076,10 @@ export async function newDeployment(
 
     data.projectRoot = pick.relDir;
     if (pick.relDir === entryDir) {
-      data.rebasedResult = undefined;
+      data.finalResult = insRes;
     } else {
       try {
-        data.rebasedResult = await showProgress(
+        data.finalResult = await showProgress(
           "Scanning::newDeployment",
           viewId,
           async () =>

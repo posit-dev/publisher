@@ -28,6 +28,19 @@ export function isImportBasedPythonType(type: ContentType): boolean {
   return IMPORT_BASED_PYTHON_TYPES.includes(type);
 }
 
+// Python content that Connect runs from a file path relative to the project
+// directory.
+const FILE_BASED_PYTHON_TYPES: ContentType[] = [
+  ContentType.JUPYTER_VOILA,
+  ContentType.PYTHON_BOKEH,
+  ContentType.PYTHON_PANEL,
+  ContentType.PYTHON_STREAMLIT,
+];
+
+export function isFileBasedPythonType(type: ContentType): boolean {
+  return FILE_BASED_PYTHON_TYPES.includes(type);
+}
+
 // Characters that are not valid in a Python identifier are written as
 // `_<hex code>_` in a Shiny Express entrypoint, and so is a leading digit.
 const invalidPythonIdentifierRE = /(^[0-9]|[^A-Za-z0-9])/g;
@@ -58,7 +71,7 @@ function unescapeShinyExpress(escaped: string): string {
  * Convert a dotted module name to the path of its file, e.g. `pkg.mod` to
  * `pkg/mod.py`.
  */
-export function moduleToFile(moduleName: string): string {
+function moduleToFile(moduleName: string): string {
   return moduleName.split(".").join("/") + ".py";
 }
 

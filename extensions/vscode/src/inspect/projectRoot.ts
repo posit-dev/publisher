@@ -11,22 +11,10 @@ import * as path from "path";
 import { ContentType } from "src/api/types/configurations";
 import {
   fileToModule,
+  isFileBasedPythonType,
   isImportBasedPythonType,
 } from "src/api/types/entrypoint";
 import { ancestorDirs } from "src/utils/entrypointPaths";
-
-// Python content that Connect runs from a file path relative to the bundle
-// root.
-const FILE_BASED_PYTHON_TYPES: ContentType[] = [
-  ContentType.JUPYTER_VOILA,
-  ContentType.PYTHON_BOKEH,
-  ContentType.PYTHON_PANEL,
-  ContentType.PYTHON_STREAMLIT,
-];
-
-export function isFileBasedPythonType(type: ContentType): boolean {
-  return FILE_BASED_PYTHON_TYPES.includes(type);
-}
 
 /**
  * Whether content of this type can be deployed from a project root above its
@@ -38,7 +26,7 @@ export function canMoveProjectRoot(type: ContentType): boolean {
 }
 
 // Dependency files listed for each candidate root.
-export const ROOT_DEPENDENCY_FILES = [
+const ROOT_DEPENDENCY_FILES = [
   "requirements.txt",
   "pyproject.toml",
   "uv.lock",
@@ -49,24 +37,19 @@ export type PythonImports = {
   // First part of each absolute import: `import a.b` and `from a.b import c`
   // both give `a`.
   absolute: string[];
-  // The full dotted name of each absolute import, and of each name imported
-  // from a module: `import a.b` gives `a.b`, and `from a import b, c` gives
-  // `a`, `a.b` and `a.c`.
-  dotted: string[];
   // Each relative import, with its level (the number of leading dots) and
   // the module after the dots, which may be empty.
   relative: { level: number; module: string }[];
 };
 
 const IMPORT_RE = /^\s*import\s+(.+)$/;
-const FROM_IMPORT_RE =
-  /^\s*from\s+(\.*)\s*([A-Za-z_][\w.]*)?\s+import\b\s*(.*)$/;
+const FROM_IMPORT_RE = /^\s*from\s+(\.*)\s*([A-Za-z_][\w.]*)?\s+import\b/;
 const DOTTED_NAME_RE = /^[A-Za-z_][\w.]*$/;
 
-// The names in an import list (`a, b as c` or `(a,`), without aliases.
+// The names in an import list (`a, b as c`), without aliases.
 function importedNames(list: string): string[] {
   return list
-    .replace(/[()\\]/g, "")
+    .replace(/\\/g, "")
     .split(",")
     .map((part) => part.trim().split(/\s+/)[0] ?? "")
     .filter((name) => DOTTED_NAME_RE.test(name));
@@ -80,7 +63,6 @@ function importedNames(list: string): string[] {
  */
 export function parsePythonImports(content: string): PythonImports {
   const absolute = new Set<string>();
-  const dotted = new Set<string>();
   const relative: { level: number; module: string }[] = [];
   for (const rawLine of content.split(/\r?\n/)) {
     const line = rawLine.replace(/#.*$/, "");
@@ -93,10 +75,6 @@ export function parsePythonImports(content: string): PythonImports {
         relative.push({ level: dots.length, module: moduleName });
       } else if (moduleName) {
         absolute.add(moduleName.split(".")[0]!);
-        dotted.add(moduleName);
-        for (const name of importedNames(from[3] ?? "")) {
-          dotted.add(`${moduleName}.${name}`);
-        }
       }
       continue;
     }
@@ -104,11 +82,10 @@ export function parsePythonImports(content: string): PythonImports {
     if (imp) {
       for (const name of importedNames(imp[1]!)) {
         absolute.add(name.split(".")[0]!);
-        dotted.add(name);
       }
     }
   }
-  return { absolute: [...absolute], dotted: [...dotted], relative };
+  return { absolute: [...absolute], relative };
 }
 
 export type ProjectRootCandidate = {
@@ -196,9 +173,8 @@ async function existingFiles(absDir: string, names: string[]) {
  *   contain it, since only the root is on `sys.path`. Streamlit also puts the
  *   script's own folder on `sys.path`, so for Streamlit an import found next
  *   to the entrypoint never breaks. A folder on the entrypoint's own path
- *   counts only if it has an `__init__.py` or the import names one of its
- *   modules, so `examples/streamlit/app.py` importing `streamlit` is not
- *   taken as importing its own folder.
+ *   counts only if it has an `__init__.py`, so `examples/streamlit/app.py`
+ *   importing `streamlit` is not taken as importing its own folder.
  * - A relative import with N dots needs the root to be at least N levels above
  *   the entrypoint's folder.
  *
@@ -232,25 +208,15 @@ export async function listProjectRootCandidates(
   }
   // A folder on the entrypoint's own path that shares its name with an
   // import is often a coincidence: `examples/streamlit/app.py` imports the
-  // `streamlit` package, not its own folder, and a folder without
-  // `__init__.py` never shadows an installed package. Count such a folder as
-  // the imported package only when it is a regular package or the import
-  // names one of its modules, as `from pkg import routes` does.
+  // `streamlit` package, not its own folder. Count such a folder as the
+  // imported package only when it has an `__init__.py`.
   for (let i = 1; i < dirs.length; i++) {
     const childDir = dirs[i - 1]!;
     const child = path.posix.basename(childDir);
-    if (!imports.absolute.includes(child)) {
-      continue;
-    }
-    const childNames = namesByDir.get(childDir) ?? new Set<string>();
-    const importsChildModule = imports.dotted.some((name) => {
-      const parts = name.split(".");
-      return parts[0] === child && childNames.has(parts[1] ?? "");
-    });
-    const isRegularPackage = await isFile(
-      path.join(workspaceRoot, childDir, "__init__.py"),
-    );
-    if (!importsChildModule && !isRegularPackage) {
+    if (
+      imports.absolute.includes(child) &&
+      !(await isFile(path.join(workspaceRoot, childDir, "__init__.py")))
+    ) {
       namesByDir.get(dirs[i]!)?.delete(child);
     }
   }
@@ -302,24 +268,5 @@ export async function listProjectRootCandidates(
   return {
     candidates,
     preselected: usable?.relDir ?? entryDir,
-  };
-}
-
-/**
- * Describe a candidate root for a picker: its dependency files and any
- * imports that would break.
- */
-export function describeProjectRootCandidate(candidate: ProjectRootCandidate): {
-  description: string;
-  detail?: string;
-} {
-  const description = candidate.dependencyFiles.length
-    ? candidate.dependencyFiles.join(", ")
-    : "no dependency files";
-  return {
-    description,
-    detail: candidate.brokenImports.length
-      ? `$(warning) imports would break: ${candidate.brokenImports.join(", ")}`
-      : undefined,
   };
 }
