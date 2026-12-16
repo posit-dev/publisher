@@ -32,6 +32,7 @@ import {
   getContentTypeLabel,
   Credential,
   entrypointFile,
+  isImportBasedPythonType,
   isShinyExpressEntrypoint,
   FileAction,
   PreContentRecord,
@@ -81,7 +82,6 @@ import {
 import {
   canMoveProjectRoot,
   describeProjectRootCandidate,
-  isImportBasedPythonType,
   listProjectRootCandidates,
 } from "src/inspect/projectRoot";
 import {

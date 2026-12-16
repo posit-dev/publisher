@@ -9,18 +9,11 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 import { ContentType } from "src/api/types/configurations";
-import { fileToModule } from "src/api/types/entrypoint";
+import {
+  fileToModule,
+  isImportBasedPythonType,
+} from "src/api/types/entrypoint";
 import { ancestorDirs } from "src/utils/entrypointPaths";
-
-// Python content that Connect loads by importing `module[:object]` from the
-// bundle root.
-const IMPORT_BASED_PYTHON_TYPES: ContentType[] = [
-  ContentType.PYTHON_DASH,
-  ContentType.PYTHON_FASTAPI,
-  ContentType.PYTHON_FLASK,
-  ContentType.PYTHON_GRADIO,
-  ContentType.PYTHON_SHINY,
-];
 
 // Python content that Connect runs from a file path relative to the bundle
 // root.
@@ -30,10 +23,6 @@ const FILE_BASED_PYTHON_TYPES: ContentType[] = [
   ContentType.PYTHON_PANEL,
   ContentType.PYTHON_STREAMLIT,
 ];
-
-export function isImportBasedPythonType(type: ContentType): boolean {
-  return IMPORT_BASED_PYTHON_TYPES.includes(type);
-}
 
 export function isFileBasedPythonType(type: ContentType): boolean {
   return FILE_BASED_PYTHON_TYPES.includes(type);

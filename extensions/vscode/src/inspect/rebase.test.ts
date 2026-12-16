@@ -11,6 +11,7 @@ import {
 import { ProductType } from "src/api/types/contentRecords";
 import { inspectProject, rebaseInspectionResult } from "./index";
 import { resolveDeployTarget } from "./deployTarget";
+import { collectFiles } from "src/bundler/collect";
 
 vi.mock("src/logging");
 
@@ -100,45 +101,25 @@ describe("rebaseInspectionResult", () => {
     expect(cfg.entrypointObjectRef).toBeUndefined();
     expect(cfg.title).toBe(detected.configuration.title);
     expect(cfg.title).toBe("pkg");
-    expect(cfg.files).toEqual(["/src/pkg", "/shared.py", "/requirements.txt"]);
+    expect(cfg.files).toEqual(["*", "/requirements.txt"]);
     expect(cfg.python).toBeDefined();
     expect(cfg.productType).toBe(ProductType.CONNECT);
   });
 
-  test("includes __init__.py files between the root and the folder", async () => {
+  test("bundles every module in the new root", async () => {
     writeFiles(tmp, {
-      "a/__init__.py": "",
-      "a/b/__init__.py": "",
-      "a/b/c/app.py": "from flask import Flask\napp = Flask(__name__)\n",
-    });
-    const detected = await inspectEntrypoint(
-      tmp,
-      path.join("a", "b", "c"),
-      "app.py",
-    );
-    const rebased = await rebaseInspectionResult(detected, tmp, ".");
-    expect(rebased.projectDir).toBe(".");
-    expect(rebased.configuration.entrypoint).toBe("a/b/c/app.py");
-    expect(rebased.configuration.files).toEqual([
-      "/a/b/c",
-      "/a/__init__.py",
-      "/a/b/__init__.py",
-    ]);
-  });
-
-  test("includes local modules that the entrypoint's neighbors import", async () => {
-    writeFiles(tmp, {
+      "requirements.txt": "flask\n",
       "pkg/__init__.py": "",
-      "pkg/models.py": "",
-      "pkg/unused.py": "",
+      "pkg/models.py": "M = 1\n",
       "pkg/app/__init__.py": "",
       "pkg/app/server.py": [
         "from flask import Flask",
-        "from pkg.app import routes",
+        "from ..models import M",
+        "from pkg import (",
+        "    models,",
+        ")",
         "app = Flask(__name__)",
       ].join("\n"),
-      "pkg/app/routes.py": "from pkg import models\nimport shared\nimport os\n",
-      "shared/__init__.py": "",
     });
     const detected = await inspectEntrypoint(
       tmp,
@@ -146,11 +127,16 @@ describe("rebaseInspectionResult", () => {
       "server.py",
     );
     const rebased = await rebaseInspectionResult(detected, tmp, ".");
-    expect(rebased.configuration.files).toEqual([
-      "/pkg/app",
-      "/pkg/__init__.py",
-      "/pkg/models.py",
-      "/shared",
+    const bundled = (await collectFiles(tmp, rebased.configuration.files!))
+      .filter((entry) => !entry.isDirectory)
+      .map((entry) => entry.relativePath)
+      .sort();
+    expect(bundled).toEqual([
+      "pkg/__init__.py",
+      "pkg/app/__init__.py",
+      "pkg/app/server.py",
+      "pkg/models.py",
+      "requirements.txt",
     ]);
   });
 
@@ -168,10 +154,7 @@ describe("rebaseInspectionResult", () => {
     expect(rebased.configuration.entrypointObjectRef).toBe(
       "shiny.express.app:my_20_app_2f_app_2e_py",
     );
-    expect(rebased.configuration.files).toEqual([
-      "/my app",
-      "/requirements.txt",
-    ]);
+    expect(rebased.configuration.files).toEqual(["*", "/requirements.txt"]);
   });
 
   test("re-runs the rpy2 check at the new root", async () => {
@@ -186,7 +169,7 @@ describe("rebaseInspectionResult", () => {
     expect(rebased.configuration.entrypoint).toBe("sub/app.py");
     expect(rebased.configuration.r).toBeDefined();
     expect(rebased.configuration.files).toEqual([
-      "/sub",
+      "*",
       "/requirements.txt",
       "/renv.lock",
     ]);

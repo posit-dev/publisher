@@ -115,7 +115,14 @@ export async function readEntrypointInput(
   absProjectDir: string | undefined,
 ): Promise<{ file: string; entrypointObject?: string }> {
   const trimmed = entrypoint.trim();
-  const file = entrypointFile({ entrypoint: trimmed }) ?? trimmed;
+  // A file that exists is taken as named. Otherwise read the input as a
+  // module reference, which every import-based Python type reads the same.
+  const file = (await isFile(path.join(absDir, trimmed)))
+    ? trimmed.split(path.sep).join("/")
+    : (entrypointFile({
+        type: ContentType.PYTHON_FASTAPI,
+        entrypoint: trimmed,
+      }) ?? trimmed);
   const colon = trimmed.indexOf(":");
   const entrypointObject =
     colon > 0 && !isShinyExpressEntrypoint(trimmed)

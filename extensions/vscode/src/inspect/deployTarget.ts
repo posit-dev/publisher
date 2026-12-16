@@ -9,14 +9,11 @@ import * as path from "path";
 import { ConfigurationInspectionResult } from "src/api/types/configurations";
 import {
   entrypointFile,
+  isImportBasedPythonType,
   isShinyExpressEntrypoint,
 } from "src/api/types/entrypoint";
 import { rebaseInspectionResult } from "./index";
-import {
-  canMoveProjectRoot,
-  isImportBasedPythonType,
-  listProjectRootCandidates,
-} from "./projectRoot";
+import { canMoveProjectRoot, listProjectRootCandidates } from "./projectRoot";
 import {
   automaticAppObject,
   ChosenAppObject,
