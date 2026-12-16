@@ -38,9 +38,6 @@ describe("parsePythonImports", () => {
       "def f():",
       "    import inner_mod",
       "# import commented",
-      '"""',
-      "import in_docstring",
-      '"""',
       "x = 1  # from fake import y",
     ].join("\n");
     const imports = parsePythonImports(src);
@@ -59,20 +56,6 @@ describe("parsePythonImports", () => {
         "zendesk_mcp.tools.search",
       ]),
     );
-  });
-
-  test("a line can close one triple-quoted string and open another", () => {
-    const src = [
-      'x = """a""" + """',
-      "import in_string",
-      '"""',
-      '"""first',
-      'end""" + """',
-      "import in_second_string",
-      '"""',
-      "import real",
-    ].join("\n");
-    expect(parsePythonImports(src).absolute).toEqual(["real"]);
   });
 });
 
@@ -103,12 +86,12 @@ describe("listProjectRootCandidates", () => {
       "requirements.txt": "",
       "proj/pyproject.toml": "",
       "proj/uv.lock": "",
-      "proj/my app/app.py": "import fastapi\napp = fastapi.FastAPI()\n",
+      "proj/my app/app.py": "import streamlit as st\n",
     });
     const choice = await listProjectRootCandidates(
       tmp,
       path.join("proj", "my app", "app.py"),
-      ContentType.PYTHON_FASTAPI,
+      ContentType.PYTHON_STREAMLIT,
     );
     expect(choice.candidates.map((c) => c.relDir)).toEqual([
       "proj/my app",
@@ -127,8 +110,21 @@ describe("listProjectRootCandidates", () => {
     ]);
     // No local imports: keep today's behavior.
     expect(choice.preselected).toBe("proj/my app");
+  });
+
+  test("leaves out parents an import-based app can't be imported from", async () => {
+    writeFiles(tmp, {
+      "requirements.txt": "",
+      "proj/my app/app.py": "import fastapi\napp = fastapi.FastAPI()\n",
+    });
+    const choice = await listProjectRootCandidates(
+      tmp,
+      path.join("proj", "my app", "app.py"),
+      ContentType.PYTHON_FASTAPI,
+    );
     // A space can't be part of a module name.
-    expect(choice.candidates[1]!.invalidModulePath).toBe(true);
+    expect(choice.candidates.map((c) => c.relDir)).toEqual(["proj/my app"]);
+    expect(choice.preselected).toBe("proj/my app");
   });
 
   test("an absolute import of a parent's package preselects that parent", async () => {

@@ -32,6 +32,7 @@ import {
   getContentTypeLabel,
   Credential,
   entrypointFile,
+  fileToModule,
   isImportBasedPythonType,
   isShinyExpressEntrypoint,
   FileAction,
@@ -1011,10 +1012,19 @@ export async function newDeployment(
     );
     data.appObjectChoice = choice;
     const chosen = automaticAppObject(choice);
-    if (!chosen) {
-      return "pick";
+    if (chosen) {
+      return applyAppObject(chosen) ? "ready" : "failed";
     }
-    return applyAppObject(chosen) ? "ready" : "failed";
+    // Whatever the user picks is written as `module:object`, so don't offer
+    // a choice that can't be written.
+    const relFile = entrypointFile(base.configuration) ?? relPath;
+    if (fileToModule(relFile) === undefined) {
+      window.showErrorMessage(
+        `Connect can't import ${relFile} as a module, because a folder or file name in its path contains a dot, a colon or a space, so it can only serve an app object named app. Rename the file, or name the app object app.`,
+      );
+      return "failed";
+    }
+    return "pick";
   }
 
   // ***************************************************************

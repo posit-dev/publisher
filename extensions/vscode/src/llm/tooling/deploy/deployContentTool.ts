@@ -1,6 +1,5 @@
 // Copyright (C) 2026 by Posit Software, PBC.
 
-import * as fs from "fs/promises";
 import * as path from "path";
 import {
   CancellationToken,
@@ -25,7 +24,6 @@ import {
   entrypointFile,
   isConfigurationError,
   isContentRecordError,
-  isShinyExpressEntrypoint,
 } from "src/api";
 import {
   Configuration,
@@ -89,60 +87,6 @@ function isValidContentType(value: string): value is ContentType {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
-}
-
-async function isFile(absPath: string): Promise<boolean> {
-  try {
-    return (await fs.stat(absPath)).isFile();
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Read the `entrypoint` input, which can be a file in `directory`, or the
- * `configuredEntrypoint` that planDeployment reports: relative to the project
- * root, and possibly a module reference with an object, such as
- * `pkg.server:app`. Returns the file relative to `directory`, with forward
- * slashes, and the object when one is named.
- *
- * @param absDir Absolute path of `directory`.
- * @param absProjectDir Absolute path of the requested project root, if any.
- */
-export async function readEntrypointInput(
-  entrypoint: string,
-  absDir: string,
-  absProjectDir: string | undefined,
-): Promise<{ file: string; entrypointObject?: string }> {
-  const trimmed = entrypoint.trim();
-  // A file that exists is taken as named. Otherwise read the input as a
-  // module reference, which every import-based Python type reads the same.
-  const file = (await isFile(path.join(absDir, trimmed)))
-    ? trimmed.split(path.sep).join("/")
-    : (entrypointFile({
-        type: ContentType.PYTHON_FASTAPI,
-        entrypoint: trimmed,
-      }) ?? trimmed);
-  const colon = trimmed.indexOf(":");
-  const entrypointObject =
-    colon > 0 && !isShinyExpressEntrypoint(trimmed)
-      ? trimmed.slice(colon + 1) || undefined
-      : undefined;
-
-  if (absProjectDir !== undefined && !(await isFile(path.join(absDir, file)))) {
-    const fromDir = path.relative(
-      absDir,
-      path.join(absProjectDir, ...file.split("/")),
-    );
-    if (
-      !fromDir.startsWith("..") &&
-      !path.isAbsolute(fromDir) &&
-      (await isFile(path.join(absDir, fromDir)))
-    ) {
-      return { file: fromDir.split(path.sep).join("/"), entrypointObject };
-    }
-  }
-  return { file, entrypointObject };
 }
 
 function isDeployContentInput(
@@ -291,19 +235,14 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
       }
       if (!configName) {
         const interpreterPaths = await selectedInterpreterPaths();
-        const entrypointInput = await readEntrypointInput(
-          entrypoint,
-          absDir,
-          projectDir === undefined ? undefined : path.resolve(root, projectDir),
-        );
         const inspections = await inspectProject({
           projectDir: absDir,
-          entrypoint: entrypointInput.file,
+          entrypoint,
           relativeDir: relDir,
           ...interpreterPaths,
         });
         const match = inspections.find(
-          (i) => entrypointFile(i.configuration) === entrypointInput.file,
+          (i) => entrypointFile(i.configuration) === entrypoint,
         );
         if (!match) {
           const candidates = inspections
@@ -348,8 +287,7 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
           root,
           {
             projectDir,
-            entrypointObject:
-              input.entrypointObject ?? entrypointInput.entrypointObject,
+            entrypointObject: input.entrypointObject,
             ...interpreterPaths,
           },
         );

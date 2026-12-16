@@ -73,50 +73,17 @@ function importedNames(list: string): string[] {
 }
 
 /**
- * Remove the triple-quoted parts of a line of Python. `open` is the quote of
- * a string still open from an earlier line. Returns the code outside the
- * strings, and the quote of a string the line leaves open.
- */
-function stripTripleQuoted(
-  line: string,
-  open: string | undefined,
-): { code: string; open: string | undefined } {
-  let code = "";
-  let rest = line;
-  let quote = open;
-  for (;;) {
-    if (quote) {
-      const end = rest.indexOf(quote);
-      if (end === -1) {
-        return { code, open: quote };
-      }
-      rest = rest.slice(end + 3);
-    }
-    const opening = /("""|''')/.exec(rest);
-    if (!opening) {
-      return { code: code + rest, open: undefined };
-    }
-    code += rest.slice(0, opening.index);
-    quote = opening[1];
-    rest = rest.slice(opening.index + 3);
-  }
-}
-
-/**
  * Find the import statements in Python source, at any indentation. This is a
- * line-based scan: it skips comments and triple-quoted strings, and reads only
- * the first line of a statement, which is where the module names are.
+ * line-based scan that skips comments and reads only the first line of a
+ * statement. It doesn't track strings, so an import written inside a
+ * docstring counts: the result only suggests a project root.
  */
 export function parsePythonImports(content: string): PythonImports {
   const absolute = new Set<string>();
   const dotted = new Set<string>();
   const relative: { level: number; module: string }[] = [];
-  let openString: string | undefined;
-
   for (const rawLine of content.split(/\r?\n/)) {
-    const stripped = stripTripleQuoted(rawLine, openString);
-    openString = stripped.open;
-    const line = stripped.code.replace(/#.*$/, "");
+    const line = rawLine.replace(/#.*$/, "");
 
     const from = FROM_IMPORT_RE.exec(line);
     if (from) {
@@ -155,9 +122,6 @@ export type ProjectRootCandidate = {
   // Imports in the entrypoint that would not resolve from this root, written
   // as in the source (`helpers`, `..utils`).
   brokenImports: string[];
-  // For import-based types, set when the entrypoint's path from this root
-  // cannot be written as a module name (a folder name contains a dot).
-  invalidModulePath?: boolean;
 };
 
 export type ProjectRootChoice = {
@@ -222,7 +186,9 @@ async function existingFiles(absDir: string, names: string[]) {
  * and pick one to preselect.
  *
  * The candidates are the entrypoint's own folder, each parent folder, and the
- * workspace root, deepest first. Each one lists its dependency files and the
+ * workspace root, deepest first. For Flask, FastAPI, Dash, Shiny and
+ * Gradio, a parent is left out when the entrypoint's path from it can't be
+ * written as a module name. Each one lists its dependency files and the
  * entrypoint's imports that would break if it were the root:
  *
  * - An absolute import is local when some candidate folder contains a folder
@@ -311,7 +277,17 @@ export async function listProjectRootCandidates(
       }
     }
     const entrypointPath = path.posix.relative(dir, relPosix);
-    const candidate: ProjectRootCandidate = {
+    // Connect imports the entrypoint as a module from a parent root, so leave
+    // out a parent the path can't be written from (a folder name contains a
+    // dot or a space).
+    if (
+      levelsUp > 0 &&
+      isImportBasedPythonType(type) &&
+      fileToModule(entrypointPath) === undefined
+    ) {
+      continue;
+    }
+    candidates.push({
       relDir: dir,
       entrypointPath,
       dependencyFiles: await existingFiles(
@@ -319,19 +295,10 @@ export async function listProjectRootCandidates(
         ROOT_DEPENDENCY_FILES,
       ),
       brokenImports,
-    };
-    if (
-      isImportBasedPythonType(type) &&
-      fileToModule(entrypointPath) === undefined
-    ) {
-      candidate.invalidModulePath = true;
-    }
-    candidates.push(candidate);
+    });
   }
 
-  const usable = candidates.find(
-    (c) => c.brokenImports.length === 0 && !c.invalidModulePath,
-  );
+  const usable = candidates.find((c) => c.brokenImports.length === 0);
   return {
     candidates,
     preselected: usable?.relDir ?? entryDir,
@@ -349,17 +316,10 @@ export function describeProjectRootCandidate(candidate: ProjectRootCandidate): {
   const description = candidate.dependencyFiles.length
     ? candidate.dependencyFiles.join(", ")
     : "no dependency files";
-  const problems: string[] = [];
-  if (candidate.brokenImports.length) {
-    problems.push(`imports would break: ${candidate.brokenImports.join(", ")}`);
-  }
-  if (candidate.invalidModulePath) {
-    problems.push(
-      `${candidate.entrypointPath} can't be imported as a module from here`,
-    );
-  }
   return {
     description,
-    detail: problems.length ? `$(warning) ${problems.join("; ")}` : undefined,
+    detail: candidate.brokenImports.length
+      ? `$(warning) imports would break: ${candidate.brokenImports.join(", ")}`
+      : undefined,
   };
 }

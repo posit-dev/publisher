@@ -1,7 +1,5 @@
 // Copyright (C) 2026 by Posit Software, PBC.
 
-import * as fs from "fs";
-import * as os from "os";
 import * as path from "path";
 import { describe, expect, test, vi, beforeEach } from "vitest";
 import { CancellationToken, LanguageModelToolInvocationOptions } from "vscode";
@@ -76,11 +74,7 @@ vi.mock("src/extension", () => ({
   extensionSettings: { enableConnectCloud },
 }));
 
-import {
-  DeployContentTool,
-  DeployContentInput,
-  readEntrypointInput,
-} from "./deployContentTool";
+import { DeployContentTool, DeployContentInput } from "./deployContentTool";
 
 function makeTool(overrides: {
   credential?: unknown;
@@ -609,58 +603,5 @@ describe("DeployContentTool", () => {
 
     expect(parse(res)).toEqual(needsObject);
     expect(writeConfigToFile).not.toHaveBeenCalled();
-  });
-});
-
-describe("readEntrypointInput", () => {
-  let tmp: string;
-  let absDir: string;
-
-  beforeEach(() => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "entrypoint input "));
-    absDir = path.join(tmp, "my repo", "pkg");
-    fs.mkdirSync(absDir, { recursive: true });
-    fs.writeFileSync(path.join(absDir, "server.py"), "");
-    return () => fs.rmSync(tmp, { recursive: true, force: true });
-  });
-
-  test("a file in the directory is used as is", async () => {
-    expect(await readEntrypointInput("server.py", absDir, undefined)).toEqual({
-      file: "server.py",
-    });
-  });
-
-  test("planDeployment's configuredEntrypoint is read from the project root", async () => {
-    expect(
-      await readEntrypointInput(
-        "pkg.server:api",
-        absDir,
-        path.join(tmp, "my repo"),
-      ),
-    ).toEqual({ file: "server.py", entrypointObject: "api" });
-    expect(
-      await readEntrypointInput(
-        "pkg/server.py",
-        absDir,
-        path.join(tmp, "my repo"),
-      ),
-    ).toEqual({ file: "server.py" });
-  });
-
-  test("a module reference in the directory gives its object", async () => {
-    expect(await readEntrypointInput("server:app", absDir, undefined)).toEqual({
-      file: "server.py",
-      entrypointObject: "app",
-    });
-  });
-
-  test("Shiny Express names no object", async () => {
-    expect(
-      await readEntrypointInput(
-        "shiny.express.app:server_2e_py",
-        absDir,
-        undefined,
-      ),
-    ).toEqual({ file: "server.py" });
   });
 });
