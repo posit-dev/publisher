@@ -26,6 +26,7 @@ import {
   isShinyExpressEntrypoint,
   shinyExpressEntrypoint,
 } from "src/api/types/entrypoint";
+import { toPosix } from "src/utils/entrypointPaths";
 
 export type { ScriptLanguage };
 
@@ -251,8 +252,6 @@ export async function rebaseInspectionResult(
   if (!oldFile) {
     throw new Error("Cannot change the project root without an entrypoint.");
   }
-  const toPosix = (p: string) =>
-    path.posix.normalize(p.split(path.sep).join("/") || ".");
   const oldDir = toPosix(result.projectDir);
   const newDir = toPosix(newRelRoot);
   const entryRel = path.posix.join(oldDir, oldFile);

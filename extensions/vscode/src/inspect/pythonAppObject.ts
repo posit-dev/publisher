@@ -12,9 +12,17 @@
 // would serve the function itself as the app.
 
 import { execFile } from "child_process";
-import * as fs from "fs/promises";
-import { ContentType } from "src/api/types/configurations";
-import { fileToModule } from "src/api/types/entrypoint";
+import * as path from "path";
+import {
+  ConfigurationInspectionResult,
+  ContentType,
+} from "src/api/types/configurations";
+import {
+  entrypointFile,
+  fileToModule,
+  isImportBasedPythonType,
+  isShinyExpressEntrypoint,
+} from "src/api/types/entrypoint";
 
 export type ModuleName = {
   name: string;
@@ -27,13 +35,6 @@ export type ModuleName = {
   // needs (positional or keyword-only arguments with no default).
   isAsync?: boolean;
   requiredArgs?: number;
-};
-
-export type ModuleInfo = {
-  names: ModuleName[];
-  // How the names were read: by Python's `ast` module, or by a regex over
-  // top-level lines when no interpreter was available.
-  source: "ast" | "regex";
 };
 
 // Parses a file without running it (no imports, no side effects) and prints
@@ -144,173 +145,39 @@ function isModuleName(value: unknown): value is ModuleName {
   );
 }
 
-// The names the `ast` script read, or, when it read none, whether the
-// interpreter started at all.
-type AstScriptResult = { names: ModuleName[] } | { started: boolean };
-
-function runAstScript(
-  pythonPath: string,
+/**
+ * Read a Python file's top-level names without running it, using Python's
+ * `ast` module with the given interpreter, or `python3` from the PATH.
+ * Returns undefined when the names can't be read: no interpreter starts, or
+ * the file doesn't parse.
+ */
+export function readModuleNames(
   filePath: string,
-): Promise<AstScriptResult> {
+  pythonPath?: string,
+): Promise<ModuleName[] | undefined> {
   return new Promise((resolve) => {
     execFile(
-      pythonPath,
+      pythonPath || "python3",
       ["-I", "-c", AST_SCRIPT, filePath],
       { timeout: 15000, maxBuffer: 10 * 1024 * 1024 },
-      (error, stdout, stderr) => {
+      (error, stdout) => {
         if (error) {
-          // A traceback means the interpreter ran the script and the file
-          // didn't parse. Without one it didn't start: not found (ENOENT), a
-          // stub such as the Windows Store's `python3` that exits with a
-          // message, or killed by the timeout.
-          resolve({ started: /^Traceback /m.test(stderr) });
+          resolve(undefined);
           return;
         }
         try {
           const parsed: unknown = JSON.parse(stdout);
           if (Array.isArray(parsed) && parsed.every(isModuleName)) {
-            resolve({ names: parsed });
+            resolve(parsed);
             return;
           }
         } catch {
           // fall through
         }
-        resolve({ started: true });
+        resolve(undefined);
       },
     );
   });
-}
-
-// Count the arguments with no default in a one-line parameter list.
-function countRequiredArgs(params: string): number {
-  let count = 0;
-  for (const raw of params.split(",")) {
-    const param = raw.trim();
-    if (!param || param === "/") {
-      continue;
-    }
-    if (param.startsWith("*")) {
-      // *, *args and **kwargs are never required
-      continue;
-    }
-    if (!param.includes("=")) {
-      count++;
-    }
-  }
-  return count;
-}
-
-const ASSIGN_RE =
-  /^([A-Za-z_]\w*)\s*(?::[^=]+)?=(?!=)\s*(?:await\s+)?([A-Za-z_][\w.]*(?:\([^)]*\)\.[A-Za-z_][\w.]*)*)?\s*(\()?/;
-const DEF_RE = /^(async\s+)?def\s+([A-Za-z_]\w*)\s*\(([^)]*)(\))?/;
-const CLASS_RE = /^class\s+([A-Za-z_]\w*)/;
-const IMPORT_RE = /^import\s+(.+)$/;
-const FROM_IMPORT_RE = /^from\s+[\w.]+\s+import\s+\(?([^)#]+)/;
-const WITH_RE =
-  /^(?:async\s+)?with\s+([A-Za-z_][\w.]*)\s*\(.*\)\s+as\s+([A-Za-z_]\w*)\s*:/;
-
-/**
- * Read the top-level names of Python source with regular expressions, for
- * when there is no interpreter to run the `ast` script. Only unindented lines
- * count.
- */
-export function readModuleNamesWithRegex(content: string): ModuleName[] {
-  const names: ModuleName[] = [];
-  for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.replace(/\s+#.*$/, "");
-    if (/^\s/.test(line) || line.startsWith("#")) {
-      continue;
-    }
-    let m = DEF_RE.exec(line);
-    if (m) {
-      const item: ModuleName = {
-        name: m[2]!,
-        kind: "function",
-        isAsync: Boolean(m[1]),
-      };
-      // Only count arguments when the parameter list is on one line.
-      if (m[4]) {
-        item.requiredArgs = countRequiredArgs(m[3]!);
-      }
-      names.push(item);
-      continue;
-    }
-    m = CLASS_RE.exec(line);
-    if (m) {
-      names.push({ name: m[1]!, kind: "class" });
-      continue;
-    }
-    m = WITH_RE.exec(line);
-    if (m) {
-      names.push({ name: m[2]!, kind: "assign", call: m[1] });
-      continue;
-    }
-    m = FROM_IMPORT_RE.exec(line);
-    if (m) {
-      for (const part of m[1]!.split(",")) {
-        const words = part.trim().split(/\s+/);
-        const name = words[2] ?? words[0];
-        if (name && name !== "*" && /^[A-Za-z_]\w*$/.test(name)) {
-          names.push({ name, kind: "import" });
-        }
-      }
-      continue;
-    }
-    m = IMPORT_RE.exec(line);
-    if (m) {
-      for (const part of m[1]!.split(",")) {
-        const words = part.trim().split(/\s+/);
-        const name = words[2] ?? words[0]?.split(".")[0];
-        if (name && /^[A-Za-z_]\w*$/.test(name)) {
-          names.push({ name, kind: "import" });
-        }
-      }
-      continue;
-    }
-    m = ASSIGN_RE.exec(line);
-    if (m) {
-      const item: ModuleName = { name: m[1]!, kind: "assign" };
-      if (m[2] && m[3]) {
-        item.call = m[2].replace(/\([^)]*\)/g, "()");
-      }
-      names.push(item);
-    }
-  }
-  return names;
-}
-
-const PYTHON_FALLBACKS = ["python3", "python"];
-
-/**
- * Read a Python file's top-level names without running it. Uses Python's
- * `ast` module with the given interpreter (or `python3`/`python` from the
- * PATH), and falls back to a regex over top-level lines. Once an interpreter
- * starts, the others are not tried: a file it can't parse (a syntax error)
- * goes straight to the regex.
- */
-export async function readModuleInfo(
-  filePath: string,
-  pythonPath?: string,
-): Promise<ModuleInfo> {
-  const candidates = pythonPath
-    ? [pythonPath, ...PYTHON_FALLBACKS]
-    : PYTHON_FALLBACKS;
-  for (const candidate of candidates) {
-    const result = await runAstScript(candidate, filePath);
-    if ("names" in result) {
-      return { names: result.names, source: "ast" };
-    }
-    if (result.started) {
-      break;
-    }
-  }
-  let content = "";
-  try {
-    content = await fs.readFile(filePath, "utf-8");
-  } catch {
-    // an unreadable file has no names
-  }
-  return { names: readModuleNamesWithRegex(content), source: "regex" };
 }
 
 // Calls that construct an app, by content type. A pattern matches a call's
@@ -366,13 +233,17 @@ export type AppObjectCandidate = {
   strong: boolean;
 };
 
+export type ChosenAppObject = {
+  object: string;
+  // Connect would find this object unaided (rule 1 or 2).
+  isDefault: boolean;
+  // The object is a `create_app`/`make_app` factory Connect calls unaided.
+  factory: boolean;
+};
+
 export type AppObjectChoice =
-  // Connect finds the app unaided: the module defines `app`, `application`
-  // or `demo` (`factory` false), or a `create_app`/`make_app` function that
-  // takes no arguments (`factory` true). `object` is that name.
-  | { kind: "default"; object: string; factory: boolean }
-  // Exactly one name is assigned from a known app constructor.
-  | { kind: "auto"; object: string }
+  // Settled without asking.
+  | { kind: "chosen"; chosen: ChosenAppObject }
   // The user has to choose.
   | {
       kind: "pick";
@@ -381,6 +252,13 @@ export type AppObjectChoice =
       // Connect can't use, with the reason.
       factoryProblem?: string;
     };
+
+// What Connect looks for when the module's names can't be read.
+const ASSUMED_DEFAULT: ChosenAppObject = {
+  object: "app",
+  isDefault: true,
+  factory: false,
+};
 
 /**
  * Decide the app object for an import-based Python module, mirroring
@@ -396,20 +274,28 @@ export type AppObjectChoice =
  *    call them.
  * 4. Exactly one strong candidate is picked without asking.
  * 5. Otherwise the user picks: strong candidates first, then weak ones.
+ *
+ * When the names couldn't be read, assumes `app`, as Connect would.
  */
 export function chooseAppObject(
   type: ContentType,
-  info: ModuleInfo,
+  names: ModuleName[] | undefined,
 ): AppObjectChoice {
+  if (names === undefined) {
+    return { kind: "chosen", chosen: ASSUMED_DEFAULT };
+  }
   const byName = new Map<string, ModuleName>();
-  for (const item of info.names) {
+  for (const item of names) {
     // A later binding replaces an earlier one, as at run time.
     byName.set(item.name, item);
   }
 
   for (const name of DEFAULT_APP_NAMES) {
     if (byName.has(name)) {
-      return { kind: "default", object: name, factory: false };
+      return {
+        kind: "chosen",
+        chosen: { object: name, isDefault: true, factory: false },
+      };
     }
   }
 
@@ -421,8 +307,11 @@ export function chooseAppObject(
     }
     if (item.isAsync) {
       factoryProblem = `${name}() is async, and Connect calls it without awaiting it.`;
-    } else if (item.requiredArgs === undefined || item.requiredArgs === 0) {
-      return { kind: "default", object: name, factory: true };
+    } else if (!item.requiredArgs) {
+      return {
+        kind: "chosen",
+        chosen: { object: name, isDefault: true, factory: true },
+      };
     } else {
       factoryProblem = `${name}() takes arguments, and Connect calls it with none.`;
     }
@@ -442,7 +331,10 @@ export function chooseAppObject(
   }
   const strong = candidates.filter((c) => c.strong);
   if (strong.length === 1) {
-    return { kind: "auto", object: strong[0]!.name };
+    return {
+      kind: "chosen",
+      chosen: { object: strong[0]!.name, isDefault: false, factory: false },
+    };
   }
   return {
     kind: "pick",
@@ -459,33 +351,55 @@ export function isValidAppObject(value: string): boolean {
   return APP_OBJECT_RE.test(value);
 }
 
-export type ChosenAppObject = {
-  object: string;
-  // Connect would find this object unaided (rule 1 or 2).
-  isDefault: boolean;
-  // The object is a `create_app`/`make_app` factory Connect calls unaided.
-  factory: boolean;
-};
+/**
+ * Whether a configuration has an app object to settle: Flask, FastAPI, Dash,
+ * Shiny (not Shiny Express) and Gradio.
+ */
+export function needsAppObject(config: {
+  type: ContentType;
+  entrypointObjectRef?: string;
+}): boolean {
+  const ref = config.entrypointObjectRef;
+  return (
+    isImportBasedPythonType(config.type) &&
+    !(ref !== undefined && isShinyExpressEntrypoint(ref))
+  );
+}
 
 /**
- * The object a choice settles on without asking, or undefined when the user
- * has to pick.
+ * Read the entrypoint of an inspection result and decide its app object, or
+ * return undefined when the content type has none (see needsAppObject).
+ *
+ * @param workspaceRoot Absolute path of the workspace root.
  */
-export function automaticAppObject(
-  choice: AppObjectChoice,
-): ChosenAppObject | undefined {
-  switch (choice.kind) {
-    case "default":
-      return {
-        object: choice.object,
-        isDefault: true,
-        factory: choice.factory,
-      };
-    case "auto":
-      return { object: choice.object, isDefault: false, factory: false };
-    case "pick":
-      return undefined;
+export async function appObjectChoiceFor(
+  result: ConfigurationInspectionResult,
+  workspaceRoot: string,
+  pythonPath?: string,
+): Promise<AppObjectChoice | undefined> {
+  const config = result.configuration;
+  const file = entrypointFile(config);
+  if (!file || !needsAppObject(config)) {
+    return undefined;
   }
+  const names = await readModuleNames(
+    path.join(workspaceRoot, result.projectDir, ...file.split("/")),
+    pythonPath,
+  );
+  return chooseAppObject(config.type, names);
+}
+
+/**
+ * Explain why an entrypoint can't be written as `module:object`, or return
+ * undefined when it can (see fileToModule).
+ *
+ * @param entrypointPath The entrypoint file relative to the project root.
+ */
+export function moduleRefProblem(entrypointPath: string): string | undefined {
+  if (fileToModule(entrypointPath) !== undefined) {
+    return undefined;
+  }
+  return `Connect can't import ${entrypointPath} as a module, because a folder or file name in its path contains a dot, a colon or a space, so it can only serve an app object named app. Rename the file, or name the app object app.`;
 }
 
 export type EntrypointObjectRefResult =
@@ -504,8 +418,9 @@ export type EntrypointObjectRefResult =
  *   object explicit even when Connect would find it unaided.
  *
  * Fails when a module reference is needed but the entrypoint's path can't be
- * written as one (see fileToModule): a file name alone would make Connect
- * look for a default app object that isn't the one chosen.
+ * written as one (see moduleRefProblem). The project root picker leaves out
+ * parent folders the path can't be written from, so this happens only when
+ * the root didn't move.
  *
  * @param entrypointPath The entrypoint file relative to the project root.
  * @param rootMoved Whether the project root is above the entrypoint's folder.
@@ -520,16 +435,41 @@ export function entrypointObjectRef(
   }
   const moduleName = fileToModule(entrypointPath);
   if (moduleName === undefined) {
-    const remedy = rootMoved
-      ? "deploy from the entrypoint's own folder"
-      : `name the app object ${DEFAULT_APP_NAMES[0]}`;
-    return {
-      ok: false,
-      error: `Connect can't import ${entrypointPath} as a module, because a folder or file name in its path contains a dot, a colon or a space. Rename it, or ${remedy}.`,
-    };
+    return { ok: false, error: moduleRefProblem(entrypointPath)! };
   }
   if (chosen.factory) {
     return { ok: true, ref: moduleName };
   }
   return { ok: true, ref: `${moduleName}:${chosen.object}` };
+}
+
+/**
+ * Apply a chosen app object to an inspection result, setting its
+ * `entrypointObjectRef` (see entrypointObjectRef).
+ *
+ * @param rootMoved Whether the result's project root is above the
+ *   entrypoint's folder.
+ */
+export function withAppObject(
+  result: ConfigurationInspectionResult,
+  rootMoved: boolean,
+  chosen: ChosenAppObject,
+):
+  | { ok: true; result: ConfigurationInspectionResult }
+  | { ok: false; error: string } {
+  const file = entrypointFile(result.configuration) ?? "";
+  const objectRef = entrypointObjectRef(file, rootMoved, chosen);
+  if (!objectRef.ok) {
+    return objectRef;
+  }
+  return {
+    ok: true,
+    result: {
+      projectDir: result.projectDir,
+      configuration: {
+        ...result.configuration,
+        entrypointObjectRef: objectRef.ref,
+      },
+    },
+  };
 }

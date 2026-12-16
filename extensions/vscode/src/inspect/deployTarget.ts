@@ -7,20 +7,16 @@
 
 import * as path from "path";
 import { ConfigurationInspectionResult } from "src/api/types/configurations";
-import {
-  entrypointFile,
-  isImportBasedPythonType,
-  isShinyExpressEntrypoint,
-} from "src/api/types/entrypoint";
+import { entrypointFile } from "src/api/types/entrypoint";
+import { toPosix } from "src/utils/entrypointPaths";
 import { rebaseInspectionResult } from "./index";
 import { canMoveProjectRoot, listProjectRootCandidates } from "./projectRoot";
 import {
-  automaticAppObject,
+  appObjectChoiceFor,
   ChosenAppObject,
-  chooseAppObject,
-  entrypointObjectRef,
   isValidAppObject,
-  readModuleInfo,
+  needsAppObject,
+  withAppObject,
 } from "./pythonAppObject";
 
 export type DeployTargetOptions = {
@@ -45,10 +41,6 @@ export type DeployTarget =
       candidates: string[];
     }
   | { status: "invalid"; error: string };
-
-function toPosix(p: string): string {
-  return path.posix.normalize(p.split(path.sep).join("/") || ".");
-}
 
 /**
  * Settle the project root and app object for an inspection result of a
@@ -106,12 +98,7 @@ export async function resolveDeployTarget(
   const rootMoved = target !== result;
 
   // App object
-  const targetConfig = target.configuration;
-  const ref = targetConfig.entrypointObjectRef;
-  if (
-    !isImportBasedPythonType(targetConfig.type) ||
-    (ref !== undefined && isShinyExpressEntrypoint(ref))
-  ) {
+  if (!needsAppObject(target.configuration)) {
     if (options.entrypointObject) {
       return {
         status: "invalid",
@@ -132,41 +119,29 @@ export async function resolveDeployTarget(
     }
     chosen = { object, isDefault: false, factory: false };
   } else {
-    const info = await readModuleInfo(
-      path.join(workspaceRoot, ...relEntrypoint.split("/")),
+    const choice = await appObjectChoiceFor(
+      target,
+      workspaceRoot,
       options.pythonPath,
     );
-    const choice = chooseAppObject(targetConfig.type, info);
-    const automatic = automaticAppObject(choice);
-    if (!automatic) {
+    if (choice?.kind === "pick") {
       return {
         status: "needs-entrypoint-object",
         message:
           `Could not tell which object in ${relEntrypoint} is the app. Pass entrypointObject explicitly.` +
-          (choice.kind === "pick" && choice.factoryProblem
-            ? ` ${choice.factoryProblem}`
-            : ""),
-        candidates:
-          choice.kind === "pick" ? choice.candidates.map((c) => c.name) : [],
+          (choice.factoryProblem ? ` ${choice.factoryProblem}` : ""),
+        candidates: choice.candidates.map((c) => c.name),
       };
     }
-    chosen = automatic;
+    if (!choice) {
+      return { status: "ok", result: target, projectDirCandidates };
+    }
+    chosen = choice.chosen;
   }
 
-  const targetFile = entrypointFile(targetConfig) ?? file;
-  const objectRef = entrypointObjectRef(targetFile, rootMoved, chosen);
-  if (!objectRef.ok) {
-    return { status: "invalid", error: objectRef.error };
+  const applied = withAppObject(target, rootMoved, chosen);
+  if (!applied.ok) {
+    return { status: "invalid", error: applied.error };
   }
-  return {
-    status: "ok",
-    result: {
-      projectDir: target.projectDir,
-      configuration: {
-        ...targetConfig,
-        entrypointObjectRef: objectRef.ref,
-      },
-    },
-    projectDirCandidates,
-  };
+  return { status: "ok", result: applied.result, projectDirCandidates };
 }

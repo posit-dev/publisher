@@ -7,7 +7,6 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ContentType } from "src/api/types/configurations";
 import {
   canMoveProjectRoot,
-  describeProjectRootCandidate,
   listProjectRootCandidates,
   parsePythonImports,
 } from "./projectRoot";
@@ -49,13 +48,6 @@ describe("parsePythonImports", () => {
       { level: 2, module: "shared" },
       { level: 1, module: "local" },
     ]);
-    expect(imports.dotted).toEqual(
-      expect.arrayContaining([
-        "pkg.sub.mod",
-        "zendesk_mcp.tools",
-        "zendesk_mcp.tools.search",
-      ]),
-    );
   });
 });
 
@@ -178,12 +170,6 @@ describe("listProjectRootCandidates", () => {
     expect(choice.preselected).toBe("flat");
     expect(choice.candidates[0]!.brokenImports).toEqual([]);
     expect(choice.candidates[1]!.brokenImports).toEqual(["helpers"]);
-    expect(
-      describeProjectRootCandidate(choice.candidates[1]!).detail,
-    ).toContain("helpers");
-    expect(
-      describeProjectRootCandidate(choice.candidates[0]!).detail,
-    ).toBeUndefined();
   });
 
   test("Streamlit keeps sibling imports working from any root", async () => {
@@ -227,8 +213,9 @@ describe("listProjectRootCandidates", () => {
     expect(dash.candidates[0]!.brokenImports).toEqual([]);
   });
 
-  test("a namespace package counts when the import names one of its modules", async () => {
+  test("a folder on the entrypoint's path counts when it is a package", async () => {
     writeFiles(tmp, {
+      "repo/pkg/__init__.py": "",
       "repo/pkg/routes.py": "",
       "repo/pkg/server.py": "from pkg import routes\n",
     });

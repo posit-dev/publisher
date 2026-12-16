@@ -10,10 +10,8 @@ import {
   chooseAppObject,
   entrypointObjectRef,
   isAppConstructorCall,
-  ModuleInfo,
   ModuleName,
-  readModuleInfo,
-  readModuleNamesWithRegex,
+  readModuleNames,
 } from "./pythonAppObject";
 
 const FIXTURE = `
@@ -83,21 +81,20 @@ describe("reading module names", () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  test.skipIf(!python)(
-    "a file Python can't parse falls back to the regex",
-    async () => {
-      const broken = path.join(tmp, "broken.py");
-      fs.writeFileSync(broken, "api = FastAPI()\ndef oops(:\n");
-      const info = await readModuleInfo(broken, python);
-      expect(info.source).toBe("regex");
-      expect(byName(info.names).get("api")?.call).toBe("FastAPI");
-    },
-  );
+  test.skipIf(!python)("a file Python can't parse has no names", async () => {
+    const broken = path.join(tmp, "broken.py");
+    fs.writeFileSync(broken, "api = FastAPI()\ndef oops(:\n");
+    expect(await readModuleNames(broken, python)).toBeUndefined();
+  });
+
+  test("no interpreter means no names", async () => {
+    expect(
+      await readModuleNames(file, path.join(tmp, "no-such-python")),
+    ).toBeUndefined();
+  });
 
   test.skipIf(!python)("with the ast script", async () => {
-    const info = await readModuleInfo(file, python);
-    expect(info.source).toBe("ast");
-    const names = byName(info.names);
+    const names = byName((await readModuleNames(file, python)) ?? []);
     expect(names.get("api")).toEqual({
       name: "api",
       kind: "assign",
@@ -122,35 +119,7 @@ describe("reading module names", () => {
     expect(names.has("main_only")).toBe(false);
     expect(names.get("fallback")?.call).toBe("FA");
   });
-
-  test("with the regex fallback", () => {
-    const info = { names: readModuleNamesWithRegex(FIXTURE) };
-    const names = byName(info.names);
-    expect(names.get("api")).toEqual({
-      name: "api",
-      kind: "assign",
-      call: "FA",
-    });
-    expect(names.get("CONSTANT")).toEqual({ name: "CONSTANT", kind: "assign" });
-    expect(names.get("asgi")?.call).toBe("mcp.streamable_http_app");
-    expect(names.get("chained")?.call).toBe("FastMCP().sse_app");
-    expect(names.get("ui")?.call).toBe("gr.Blocks");
-    expect(names.get("gr")?.kind).toBe("import");
-    expect(names.get("FA")?.kind).toBe("import");
-    expect(names.get("APIRouter")?.kind).toBe("import");
-    expect(names.get("helper")).toMatchObject({
-      kind: "function",
-      isAsync: false,
-      requiredArgs: 2,
-    });
-    expect(names.get("lifespan")?.isAsync).toBe(true);
-    expect(names.has("inner")).toBe(false);
-  });
 });
-
-function info(names: ModuleName[]): ModuleInfo {
-  return { names, source: "ast" };
-}
 
 describe("isAppConstructorCall", () => {
   test("matches known constructors by dotted suffix", () => {
@@ -182,41 +151,38 @@ describe("chooseAppObject", () => {
 
   test("rule 1: app, application or demo, in that order", () => {
     expect(
-      chooseAppObject(
-        fastapi,
-        info([
-          { name: "demo", kind: "assign" },
-          { name: "application", kind: "import" },
-        ]),
-      ),
-    ).toEqual({ kind: "default", object: "application", factory: false });
+      chooseAppObject(fastapi, [
+        { name: "demo", kind: "assign" },
+        { name: "application", kind: "import" },
+      ]),
+    ).toEqual({
+      kind: "chosen",
+      chosen: { object: "application", isDefault: true, factory: false },
+    });
   });
 
   test("rule 2: a factory with no required arguments", () => {
     expect(
-      chooseAppObject(
-        ContentType.PYTHON_FLASK,
-        info([
-          {
-            name: "create_app",
-            kind: "function",
-            isAsync: false,
-            requiredArgs: 0,
-          },
-        ]),
-      ),
-    ).toEqual({ kind: "default", object: "create_app", factory: true });
+      chooseAppObject(ContentType.PYTHON_FLASK, [
+        {
+          name: "create_app",
+          kind: "function",
+          isAsync: false,
+          requiredArgs: 0,
+        },
+      ]),
+    ).toEqual({
+      kind: "chosen",
+      chosen: { object: "create_app", isDefault: true, factory: true },
+    });
   });
 
   test("a factory that needs arguments is explained, not used", () => {
-    const choice = chooseAppObject(
-      ContentType.PYTHON_FLASK,
-      info([
-        { name: "make_app", kind: "function", isAsync: false, requiredArgs: 1 },
-        { name: "server", kind: "assign", call: "Flask" },
-        { name: "other", kind: "assign", call: "Flask" },
-      ]),
-    );
+    const choice = chooseAppObject(ContentType.PYTHON_FLASK, [
+      { name: "make_app", kind: "function", isAsync: false, requiredArgs: 1 },
+      { name: "server", kind: "assign", call: "Flask" },
+      { name: "other", kind: "assign", call: "Flask" },
+    ]);
     expect(choice.kind).toBe("pick");
     if (choice.kind === "pick") {
       expect(choice.factoryProblem).toContain("takes arguments");
@@ -225,28 +191,25 @@ describe("chooseAppObject", () => {
 
   test("rule 4: exactly one strong candidate is picked", () => {
     expect(
-      chooseAppObject(
-        fastapi,
-        info([
-          { name: "api", kind: "assign", call: "FastAPI" },
-          { name: "router", kind: "assign", call: "APIRouter" },
-          { name: "start", kind: "function", requiredArgs: 0 },
-        ]),
-      ),
-    ).toEqual({ kind: "auto", object: "api" });
+      chooseAppObject(fastapi, [
+        { name: "api", kind: "assign", call: "FastAPI" },
+        { name: "router", kind: "assign", call: "APIRouter" },
+        { name: "start", kind: "function", requiredArgs: 0 },
+      ]),
+    ).toEqual({
+      kind: "chosen",
+      chosen: { object: "api", isDefault: false, factory: false },
+    });
   });
 
   test("rule 5: strong candidates first, then weak ones", () => {
-    const choice = chooseAppObject(
-      fastapi,
-      info([
-        { name: "router", kind: "assign", call: "APIRouter" },
-        { name: "public", kind: "assign", call: "FastAPI" },
-        { name: "admin", kind: "assign", call: "fastapi.FastAPI" },
-        { name: "CONST", kind: "assign" },
-        { name: "helper", kind: "function", requiredArgs: 0 },
-      ]),
-    );
+    const choice = chooseAppObject(fastapi, [
+      { name: "router", kind: "assign", call: "APIRouter" },
+      { name: "public", kind: "assign", call: "FastAPI" },
+      { name: "admin", kind: "assign", call: "fastapi.FastAPI" },
+      { name: "CONST", kind: "assign" },
+      { name: "helper", kind: "function", requiredArgs: 0 },
+    ]);
     expect(choice).toEqual({
       kind: "pick",
       candidates: [
@@ -258,11 +221,17 @@ describe("chooseAppObject", () => {
     });
   });
 
+  test("names that couldn't be read assume app", () => {
+    expect(chooseAppObject(fastapi, undefined)).toEqual({
+      kind: "chosen",
+      chosen: { object: "app", isDefault: true, factory: false },
+    });
+  });
+
   test("no strong candidates still offers weak ones", () => {
-    const choice = chooseAppObject(
-      fastapi,
-      info([{ name: "server", kind: "assign", call: "build_server" }]),
-    );
+    const choice = chooseAppObject(fastapi, [
+      { name: "server", kind: "assign", call: "build_server" },
+    ]);
     expect(choice).toMatchObject({
       kind: "pick",
       candidates: [{ name: "server", strong: false }],
@@ -316,11 +285,6 @@ describe("entrypointObjectRef", () => {
     expect(chosenObject.ok).toBe(false);
     expect(!chosenObject.ok && chosenObject.error).toContain(
       "name the app object app",
-    );
-    const movedRoot = entrypointObjectRef("my.pkg/server.py", true, plain);
-    expect(movedRoot.ok).toBe(false);
-    expect(!movedRoot.ok && movedRoot.error).toContain(
-      "deploy from the entrypoint's own folder",
     );
   });
 });

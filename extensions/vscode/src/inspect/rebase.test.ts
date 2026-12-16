@@ -1,5 +1,6 @@
 // Copyright (C) 2026 by Posit Software, PBC.
 
+import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -14,6 +15,16 @@ import { resolveDeployTarget } from "./deployTarget";
 import { collectFiles } from "src/bundler/collect";
 
 vi.mock("src/logging");
+
+// Reading an app object's name needs `python3` on the PATH.
+const python = (() => {
+  try {
+    execFileSync("python3", ["-c", "import ast"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
 
 // Report requirements.txt as the package file when the folder has one, as the
 // real detection does, without running Python.
@@ -242,19 +253,22 @@ describe("resolveDeployTarget", () => {
     }
   });
 
-  test("an object that isn't named app is written out", async () => {
-    writeFiles(tmp, {
-      "app.py": "from fastapi import FastAPI\napi = FastAPI()\n",
-    });
-    const detected = await inspectEntrypoint(tmp, ".", "app.py");
-    const target = await resolveDeployTarget(detected, tmp);
-    expect(target.status).toBe("ok");
-    if (target.status === "ok") {
-      expect(target.result.configuration.entrypointObjectRef).toBe("app:api");
-    }
-  });
+  test.skipIf(!python)(
+    "an object that isn't named app is written out",
+    async () => {
+      writeFiles(tmp, {
+        "app.py": "from fastapi import FastAPI\napi = FastAPI()\n",
+      });
+      const detected = await inspectEntrypoint(tmp, ".", "app.py");
+      const target = await resolveDeployTarget(detected, tmp);
+      expect(target.status).toBe("ok");
+      if (target.status === "ok") {
+        expect(target.result.configuration.entrypointObjectRef).toBe("app:api");
+      }
+    },
+  );
 
-  test("asks for the object when it can't tell", async () => {
+  test.skipIf(!python)("asks for the object when it can't tell", async () => {
     writeFiles(tmp, {
       "app.py": [
         "from fastapi import FastAPI",
