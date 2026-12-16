@@ -33,8 +33,9 @@ const FILE_EXTENSIONS = new Set([
   "yml",
 ]);
 
-const DOTTED_IDENTIFIER_RE =
-  /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/;
+// A dotted module name such as `pkg.mod`. Parts need not be identifiers;
+// see fileToModule.
+const DOTTED_MODULE_RE = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+$/;
 
 // Characters that are not valid in a Python identifier are written as
 // `_<hex code>_` in a Shiny Express entrypoint, and so is a leading digit.
@@ -82,15 +83,21 @@ export function moduleToFile(moduleName: string): string {
 /**
  * Convert a `.py` file path relative to the project directory to a dotted
  * module name, e.g. `pkg/mod.py` to `pkg.mod`. Returns undefined when the
- * path cannot be imported as a module (a part is not a valid identifier).
+ * path cannot be written as a module name, because a folder or file name
+ * contains a dot or a colon. (Connect imports the module with
+ * `importlib.import_module`, which does not require each part to be a valid
+ * identifier, so names such as `my-app` work.)
  */
 export function fileToModule(relPath: string): string | undefined {
   const normalized = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
   if (!normalized.endsWith(".py")) {
     return undefined;
   }
-  const moduleName = normalized.slice(0, -3).split("/").join(".");
-  return DOTTED_IDENTIFIER_RE.test(moduleName) ? moduleName : undefined;
+  const parts = normalized.slice(0, -3).split("/");
+  if (parts.some((part) => part === "" || /[.:\s]/.test(part))) {
+    return undefined;
+  }
+  return parts.join(".");
 }
 
 /**
@@ -129,8 +136,7 @@ export function entrypointFile(config: {
   if (
     !normalized.includes("/") &&
     !hasFileExtension(normalized) &&
-    normalized.includes(".") &&
-    DOTTED_IDENTIFIER_RE.test(normalized)
+    DOTTED_MODULE_RE.test(normalized)
   ) {
     return moduleToFile(normalized);
   }
