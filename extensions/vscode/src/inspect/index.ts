@@ -228,6 +228,87 @@ async function isFile(absPath: string): Promise<boolean> {
   }
 }
 
+async function isDirectory(absPath: string): Promise<boolean> {
+  try {
+    return (await fs.stat(absPath)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// The `.py` files directly in a folder below the root, as paths relative to
+// the root with forward slashes.
+async function pythonFilesIn(
+  absRoot: string,
+  relFolder: string,
+): Promise<string[]> {
+  let names: string[];
+  try {
+    names = await fs.readdir(path.join(absRoot, ...relFolder.split("/")));
+  } catch {
+    return [];
+  }
+  return names
+    .filter((name) => name.endsWith(".py"))
+    .map((name) => path.posix.join(relFolder, name));
+}
+
+/**
+ * Find the local modules that the given files import and that are outside
+ * `entryFolder`, as paths relative to the root: `utils.py` or `shared` for
+ * `import utils` or `import shared.x`, and `pkg/other.py` for
+ * `from pkg import other` when the entrypoint is in `pkg/app`. Modules inside
+ * `entryFolder`, and the folders that contain it, are left out: the caller
+ * includes those.
+ */
+async function importedModulesOutside(
+  absRoot: string,
+  entryFolder: string,
+  relFiles: string[],
+): Promise<string[]> {
+  const dotted = new Set<string>();
+  for (const relFile of relFiles) {
+    let source: string;
+    try {
+      source = await fs.readFile(
+        path.join(absRoot, ...relFile.split("/")),
+        "utf-8",
+      );
+    } catch {
+      continue;
+    }
+    for (const name of parsePythonImports(source).dotted) {
+      dotted.add(name);
+    }
+  }
+
+  const isEntryFolderOrAbove = (relPath: string) =>
+    entryFolder === relPath ||
+    entryFolder.startsWith(`${relPath}/`) ||
+    relPath.startsWith(`${entryFolder}/`);
+
+  const found = new Set<string>();
+  for (const name of dotted) {
+    const parts = name.split(".");
+    // The longest prefix of the dotted name that is a module or a package.
+    for (let k = parts.length; k >= 1; k--) {
+      const relPath = parts.slice(0, k).join("/");
+      if (isEntryFolderOrAbove(relPath)) {
+        break;
+      }
+      if (await isFile(path.join(absRoot, ...parts.slice(0, k)) + ".py")) {
+        found.add(`${relPath}.py`);
+        break;
+      }
+      if (await isDirectory(path.join(absRoot, ...parts.slice(0, k)))) {
+        found.add(relPath);
+        break;
+      }
+    }
+  }
+  return [...found];
+}
+
 /**
  * Rebuild an inspection result for a Python entrypoint against a project
  * root above the entrypoint's folder. The content type stays as detected;
@@ -241,8 +322,11 @@ async function isFile(absPath: string): Promise<boolean> {
  *   `module:object` reference; see entrypointObjectRef.)
  * - `files` lists the entrypoint's folder, so the modules next to it are
  *   included; any `__init__.py` files in the folders between the root and
- *   the entrypoint's folder; any other local modules at the root that the
- *   entrypoint imports; and the dependency file found at the new root.
+ *   the entrypoint's folder; any other local modules that the `.py` files in
+ *   the entrypoint's folder import, such as a `utils.py` at the root or
+ *   another module of a parent package; and the dependency file found at the
+ *   new root. Imports are followed one level: a module found this way that
+ *   imports others brings only itself.
  * - The title stays as it was, based on the entrypoint's folder.
  * - The Python dependency and `rpy2` checks run again at the new root.
  *
@@ -290,37 +374,22 @@ export async function rebaseInspectionResult(
     }
   }
 
-  // Other local modules at the root that the entrypoint imports, such as a
-  // shared `utils.py` next to the entrypoint's package.
-  let source = "";
-  try {
-    source = await fs.readFile(path.join(absRoot, entryFromRoot), "utf-8");
-  } catch {
-    // no import signals
-  }
-  const topFolder = entryFolder.split("/")[0];
-  for (const name of parsePythonImports(source).absolute) {
-    if (name === topFolder) {
-      continue;
-    }
-    if (await isFile(path.join(absRoot, `${name}.py`))) {
-      files.push(`/${name}.py`);
-      continue;
-    }
-    try {
-      if ((await fs.stat(path.join(absRoot, name))).isDirectory()) {
-        files.push(`/${name}`);
-      }
-    } catch {
-      // not a local module
-    }
+  // Other local modules that the entrypoint or the modules next to it
+  // import: a shared `utils.py` at the root, or another module of a parent
+  // package, such as `pkg/other.py` for `pkg/app/server.py`.
+  for (const modulePath of await importedModulesOutside(
+    absRoot,
+    entryFolder,
+    await pythonFilesIn(absRoot, entryFolder),
+  )) {
+    files.push(`/${modulePath}`);
   }
 
   const partial: PartialConfig = {
     type: config.type,
     entrypoint: entryFromRoot,
     title: config.title,
-    files,
+    files: [...new Set(files)],
     python: {},
   };
   if (

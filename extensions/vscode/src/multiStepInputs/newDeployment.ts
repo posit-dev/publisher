@@ -919,7 +919,7 @@ export async function newDeployment(
 
   async function nextStepAfterContentType(
     state: MultiStepState,
-  ): Promise<InputStep> {
+  ): Promise<InputStep | undefined> {
     newDeploymentData.entrypoint.rebasedResult = undefined;
     newDeploymentData.entrypoint.finalResult = undefined;
     newDeploymentData.entrypoint.appObjectChoice = undefined;
@@ -932,44 +932,55 @@ export async function newDeployment(
 
   async function nextStepAfterProjectRoot(
     state: MultiStepState,
-  ): Promise<InputStep> {
-    const needsPick = await prepareAppObject();
+  ): Promise<InputStep | undefined> {
+    const outcome = await prepareAppObject();
+    if (outcome === "failed") {
+      return undefined;
+    }
     return pushStep(
-      needsPick ? step.INPUT_APP_OBJECT : step.INPUT_TITLE,
+      outcome === "pick" ? step.INPUT_APP_OBJECT : step.INPUT_TITLE,
       state,
     );
   }
 
-  // Record the chosen app object in the final inspection result.
-  const applyAppObject = (chosen: ChosenAppObject | undefined) => {
+  // Record the chosen app object in the final inspection result. Shows an
+  // error and returns false when the entrypoint can't name that object.
+  const applyAppObject = (chosen: ChosenAppObject | undefined): boolean => {
     const data = newDeploymentData.entrypoint;
     const base = data.rebasedResult ?? data.inspectionResult;
     if (!base) {
-      return;
+      return true;
     }
     if (!chosen) {
       data.finalResult = base;
-      return;
+      return true;
     }
     const relPath = entrypointFile(base.configuration) ?? "";
+    const objectRef = entrypointObjectRef(
+      relPath,
+      Boolean(data.rebasedResult),
+      chosen,
+    );
+    if (!objectRef.ok) {
+      window.showErrorMessage(objectRef.error);
+      return false;
+    }
     data.finalResult = {
       projectDir: base.projectDir,
       configuration: {
         ...base.configuration,
-        entrypointObjectRef: entrypointObjectRef(
-          relPath,
-          Boolean(data.rebasedResult),
-          chosen,
-        ),
+        entrypointObjectRef: objectRef.ref,
       },
     };
+    return true;
   };
 
   // Decide the app object for import-based Python content (not Shiny
   // Express), following Connect's find_best_app() rules. Applies the object
-  // and returns false when no prompt is needed; returns true when the user
-  // has to pick (see inputAppObject).
-  async function prepareAppObject(): Promise<boolean> {
+  // and returns "ready" when no prompt is needed, "pick" when the user has to
+  // pick (see inputAppObject), and "failed" when the object can't be written
+  // in the entrypoint (see applyAppObject).
+  async function prepareAppObject(): Promise<"ready" | "pick" | "failed"> {
     const data = newDeploymentData.entrypoint;
     const base = data.rebasedResult ?? data.inspectionResult;
     const root = workspaces.path();
@@ -983,7 +994,7 @@ export async function newDeployment(
         isShinyExpressEntrypoint(base.configuration.entrypointObjectRef))
     ) {
       applyAppObject(undefined);
-      return false;
+      return "ready";
     }
     const type = base.configuration.type;
     const choice = await showProgress(
@@ -1000,11 +1011,10 @@ export async function newDeployment(
     );
     data.appObjectChoice = choice;
     const chosen = automaticAppObject(choice);
-    if (chosen) {
-      applyAppObject(chosen);
-      return false;
+    if (!chosen) {
+      return "pick";
     }
-    return true;
+    return applyAppObject(chosen) ? "ready" : "failed";
   }
 
   // ***************************************************************
@@ -1176,7 +1186,9 @@ export async function newDeployment(
       object = object.trim();
     }
 
-    applyAppObject({ object, isDefault: false, factory: false });
+    if (!applyAppObject({ object, isDefault: false, factory: false })) {
+      return;
+    }
     return pushStep(step.INPUT_TITLE, state);
   }
 

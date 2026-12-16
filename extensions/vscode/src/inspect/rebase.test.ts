@@ -126,6 +126,34 @@ describe("rebaseInspectionResult", () => {
     ]);
   });
 
+  test("includes local modules that the entrypoint's neighbors import", async () => {
+    writeFiles(tmp, {
+      "pkg/__init__.py": "",
+      "pkg/models.py": "",
+      "pkg/unused.py": "",
+      "pkg/app/__init__.py": "",
+      "pkg/app/server.py": [
+        "from flask import Flask",
+        "from pkg.app import routes",
+        "app = Flask(__name__)",
+      ].join("\n"),
+      "pkg/app/routes.py": "from pkg import models\nimport shared\nimport os\n",
+      "shared/__init__.py": "",
+    });
+    const detected = await inspectEntrypoint(
+      tmp,
+      path.join("pkg", "app"),
+      "server.py",
+    );
+    const rebased = await rebaseInspectionResult(detected, tmp, ".");
+    expect(rebased.configuration.files).toEqual([
+      "/pkg/app",
+      "/pkg/__init__.py",
+      "/pkg/models.py",
+      "/shared",
+    ]);
+  });
+
   test("Shiny Express gets a reference to the path from the new root", async () => {
     writeFiles(tmp, {
       "requirements.txt": "shiny\n",

@@ -52,6 +52,27 @@ describe("parsePythonImports", () => {
       { level: 2, module: "shared" },
       { level: 1, module: "local" },
     ]);
+    expect(imports.dotted).toEqual(
+      expect.arrayContaining([
+        "pkg.sub.mod",
+        "zendesk_mcp.tools",
+        "zendesk_mcp.tools.search",
+      ]),
+    );
+  });
+
+  test("a line can close one triple-quoted string and open another", () => {
+    const src = [
+      'x = """a""" + """',
+      "import in_string",
+      '"""',
+      '"""first',
+      'end""" + """',
+      "import in_second_string",
+      '"""',
+      "import real",
+    ].join("\n");
+    expect(parsePythonImports(src).absolute).toEqual(["real"]);
   });
 });
 
@@ -183,6 +204,45 @@ describe("listProjectRootCandidates", () => {
       true,
     );
     expect(choice.preselected).toBe("flat");
+  });
+
+  test("a folder named like the package it imports is not a local import", async () => {
+    writeFiles(tmp, {
+      "examples/streamlit/app.py": "import streamlit as st\nst.write(1)\n",
+      "examples/dash/app.py": "from dash import Dash, html\napp = Dash()\n",
+    });
+    const streamlit = await listProjectRootCandidates(
+      tmp,
+      "examples/streamlit/app.py",
+      ContentType.PYTHON_STREAMLIT,
+    );
+    expect(streamlit.preselected).toBe("examples/streamlit");
+    expect(streamlit.candidates.map((c) => c.brokenImports)).toEqual([
+      [],
+      [],
+      [],
+    ]);
+    const dash = await listProjectRootCandidates(
+      tmp,
+      "examples/dash/app.py",
+      ContentType.PYTHON_DASH,
+    );
+    expect(dash.preselected).toBe("examples/dash");
+    expect(dash.candidates[0]!.brokenImports).toEqual([]);
+  });
+
+  test("a namespace package counts when the import names one of its modules", async () => {
+    writeFiles(tmp, {
+      "repo/pkg/routes.py": "",
+      "repo/pkg/server.py": "from pkg import routes\n",
+    });
+    const choice = await listProjectRootCandidates(
+      tmp,
+      "repo/pkg/server.py",
+      ContentType.PYTHON_FASTAPI,
+    );
+    expect(choice.preselected).toBe("repo");
+    expect(choice.candidates[0]!.brokenImports).toEqual(["pkg"]);
   });
 
   test("conflicting signals fall back to the entrypoint's folder", async () => {

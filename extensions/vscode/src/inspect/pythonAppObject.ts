@@ -144,30 +144,38 @@ function isModuleName(value: unknown): value is ModuleName {
   );
 }
 
+// The names the `ast` script read, or, when it read none, whether the
+// interpreter started at all.
+type AstScriptResult = { names: ModuleName[] } | { started: boolean };
+
 function runAstScript(
   pythonPath: string,
   filePath: string,
-): Promise<ModuleName[] | undefined> {
+): Promise<AstScriptResult> {
   return new Promise((resolve) => {
     execFile(
       pythonPath,
       ["-I", "-c", AST_SCRIPT, filePath],
       { timeout: 15000, maxBuffer: 10 * 1024 * 1024 },
-      (error, stdout) => {
+      (error, stdout, stderr) => {
         if (error) {
-          resolve(undefined);
+          // A traceback means the interpreter ran the script and the file
+          // didn't parse. Without one it didn't start: not found (ENOENT), a
+          // stub such as the Windows Store's `python3` that exits with a
+          // message, or killed by the timeout.
+          resolve({ started: /^Traceback /m.test(stderr) });
           return;
         }
         try {
           const parsed: unknown = JSON.parse(stdout);
           if (Array.isArray(parsed) && parsed.every(isModuleName)) {
-            resolve(parsed);
+            resolve({ names: parsed });
             return;
           }
         } catch {
           // fall through
         }
-        resolve(undefined);
+        resolve({ started: true });
       },
     );
   });
@@ -276,7 +284,9 @@ const PYTHON_FALLBACKS = ["python3", "python"];
 /**
  * Read a Python file's top-level names without running it. Uses Python's
  * `ast` module with the given interpreter (or `python3`/`python` from the
- * PATH), and falls back to a regex over top-level lines.
+ * PATH), and falls back to a regex over top-level lines. Once an interpreter
+ * starts, the others are not tried: a file it can't parse (a syntax error)
+ * goes straight to the regex.
  */
 export async function readModuleInfo(
   filePath: string,
@@ -286,9 +296,12 @@ export async function readModuleInfo(
     ? [pythonPath, ...PYTHON_FALLBACKS]
     : PYTHON_FALLBACKS;
   for (const candidate of candidates) {
-    const names = await runAstScript(candidate, filePath);
-    if (names) {
-      return { names, source: "ast" };
+    const result = await runAstScript(candidate, filePath);
+    if ("names" in result) {
+      return { names: result.names, source: "ast" };
+    }
+    if (result.started) {
+      break;
     }
   }
   let content = "";
@@ -475,9 +488,12 @@ export function automaticAppObject(
   }
 }
 
+export type EntrypointObjectRefResult =
+  { ok: true; ref: string | undefined } | { ok: false; error: string };
+
 /**
  * The value to store in `entrypointObjectRef` for import-based content, or
- * undefined to leave the entrypoint as a file name.
+ * an undefined `ref` to leave the entrypoint as a file name.
  *
  * - The root didn't move and Connect finds the app unaided: undefined, so
  *   the entrypoint stays the file name (`app.py`), as before.
@@ -487,6 +503,10 @@ export function automaticAppObject(
  * - Otherwise: `module:object`, e.g. `zendesk_mcp.server:app`, with the
  *   object explicit even when Connect would find it unaided.
  *
+ * Fails when a module reference is needed but the entrypoint's path can't be
+ * written as one (see fileToModule): a file name alone would make Connect
+ * look for a default app object that isn't the one chosen.
+ *
  * @param entrypointPath The entrypoint file relative to the project root.
  * @param rootMoved Whether the project root is above the entrypoint's folder.
  */
@@ -494,16 +514,22 @@ export function entrypointObjectRef(
   entrypointPath: string,
   rootMoved: boolean,
   chosen: ChosenAppObject,
-): string | undefined {
+): EntrypointObjectRefResult {
   if (!rootMoved && chosen.isDefault) {
-    return undefined;
+    return { ok: true, ref: undefined };
   }
   const moduleName = fileToModule(entrypointPath);
   if (moduleName === undefined) {
-    return undefined;
+    const remedy = rootMoved
+      ? "deploy from the entrypoint's own folder"
+      : `name the app object ${DEFAULT_APP_NAMES[0]}`;
+    return {
+      ok: false,
+      error: `Connect can't import ${entrypointPath} as a module, because a folder or file name in its path contains a dot, a colon or a space. Rename it, or ${remedy}.`,
+    };
   }
   if (chosen.factory) {
-    return moduleName;
+    return { ok: true, ref: moduleName };
   }
-  return `${moduleName}:${chosen.object}`;
+  return { ok: true, ref: `${moduleName}:${chosen.object}` };
 }

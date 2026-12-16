@@ -60,13 +60,58 @@ export type PythonImports = {
   // First part of each absolute import: `import a.b` and `from a.b import c`
   // both give `a`.
   absolute: string[];
+  // The full dotted name of each absolute import, and of each name imported
+  // from a module: `import a.b` gives `a.b`, and `from a import b, c` gives
+  // `a`, `a.b` and `a.c`.
+  dotted: string[];
   // Each relative import, with its level (the number of leading dots) and
   // the module after the dots, which may be empty.
   relative: { level: number; module: string }[];
 };
 
 const IMPORT_RE = /^\s*import\s+(.+)$/;
-const FROM_IMPORT_RE = /^\s*from\s+(\.*)\s*([A-Za-z_][\w.]*)?\s+import\b/;
+const FROM_IMPORT_RE =
+  /^\s*from\s+(\.*)\s*([A-Za-z_][\w.]*)?\s+import\b\s*(.*)$/;
+const DOTTED_NAME_RE = /^[A-Za-z_][\w.]*$/;
+
+// The names in an import list (`a, b as c` or `(a,`), without aliases.
+function importedNames(list: string): string[] {
+  return list
+    .replace(/[()\\]/g, "")
+    .split(",")
+    .map((part) => part.trim().split(/\s+/)[0] ?? "")
+    .filter((name) => DOTTED_NAME_RE.test(name));
+}
+
+/**
+ * Remove the triple-quoted parts of a line of Python. `open` is the quote of
+ * a string still open from an earlier line. Returns the code outside the
+ * strings, and the quote of a string the line leaves open.
+ */
+function stripTripleQuoted(
+  line: string,
+  open: string | undefined,
+): { code: string; open: string | undefined } {
+  let code = "";
+  let rest = line;
+  let quote = open;
+  for (;;) {
+    if (quote) {
+      const end = rest.indexOf(quote);
+      if (end === -1) {
+        return { code, open: quote };
+      }
+      rest = rest.slice(end + 3);
+    }
+    const opening = /("""|''')/.exec(rest);
+    if (!opening) {
+      return { code: code + rest, open: undefined };
+    }
+    code += rest.slice(0, opening.index);
+    quote = opening[1];
+    rest = rest.slice(opening.index + 3);
+  }
+}
 
 /**
  * Find the import statements in Python source, at any indentation. This is a
@@ -75,29 +120,14 @@ const FROM_IMPORT_RE = /^\s*from\s+(\.*)\s*([A-Za-z_][\w.]*)?\s+import\b/;
  */
 export function parsePythonImports(content: string): PythonImports {
   const absolute = new Set<string>();
+  const dotted = new Set<string>();
   const relative: { level: number; module: string }[] = [];
-  let inString: string | undefined;
+  let openString: string | undefined;
 
   for (const rawLine of content.split(/\r?\n/)) {
-    let line = rawLine;
-    if (inString) {
-      const end = line.indexOf(inString);
-      if (end === -1) {
-        continue;
-      }
-      line = line.slice(end + 3);
-      inString = undefined;
-    }
-    // A line that opens a triple-quoted string without closing it.
-    const quote = /("""|''')/.exec(line);
-    if (quote) {
-      const rest = line.slice(quote.index + 3);
-      if (!rest.includes(quote[1]!)) {
-        inString = quote[1];
-      }
-      line = line.slice(0, quote.index);
-    }
-    line = line.replace(/#.*$/, "");
+    const stripped = stripTripleQuoted(rawLine, openString);
+    openString = stripped.open;
+    const line = stripped.code.replace(/#.*$/, "");
 
     const from = FROM_IMPORT_RE.exec(line);
     if (from) {
@@ -107,20 +137,22 @@ export function parsePythonImports(content: string): PythonImports {
         relative.push({ level: dots.length, module: moduleName });
       } else if (moduleName) {
         absolute.add(moduleName.split(".")[0]!);
+        dotted.add(moduleName);
+        for (const name of importedNames(from[3] ?? "")) {
+          dotted.add(`${moduleName}.${name}`);
+        }
       }
       continue;
     }
     const imp = IMPORT_RE.exec(line);
     if (imp) {
-      for (const part of imp[1]!.replace(/[()\\]/g, "").split(",")) {
-        const name = part.trim().split(/\s+/)[0];
-        if (name && /^[A-Za-z_][\w.]*$/.test(name)) {
-          absolute.add(name.split(".")[0]!);
-        }
+      for (const name of importedNames(imp[1]!)) {
+        absolute.add(name.split(".")[0]!);
+        dotted.add(name);
       }
     }
   }
-  return { absolute: [...absolute], relative };
+  return { absolute: [...absolute], dotted: [...dotted], relative };
 }
 
 export type ProjectRootCandidate = {
@@ -178,16 +210,19 @@ async function importableNames(absDir: string): Promise<Set<string>> {
   return names;
 }
 
+async function isFile(absPath: string): Promise<boolean> {
+  try {
+    return (await fs.stat(absPath)).isFile();
+  } catch {
+    return false;
+  }
+}
+
 async function existingFiles(absDir: string, names: string[]) {
   const found: string[] = [];
   for (const name of names) {
-    try {
-      const stat = await fs.stat(path.join(absDir, name));
-      if (stat.isFile()) {
-        found.push(name);
-      }
-    } catch {
-      // not there
+    if (await isFile(path.join(absDir, name))) {
+      found.push(name);
     }
   }
   return found;
@@ -205,7 +240,10 @@ async function existingFiles(absDir: string, names: string[]) {
  *   or `.py` file of that name. A local import breaks at a root that doesn't
  *   contain it, since only the root is on `sys.path`. Streamlit also puts the
  *   script's own folder on `sys.path`, so for Streamlit an import found next
- *   to the entrypoint never breaks.
+ *   to the entrypoint never breaks. A folder on the entrypoint's own path
+ *   counts only if it has an `__init__.py` or the import names one of its
+ *   modules, so `examples/streamlit/app.py` importing `streamlit` is not
+ *   taken as importing its own folder.
  * - A relative import with N dots needs the root to be at least N levels above
  *   the entrypoint's folder.
  *
@@ -236,6 +274,30 @@ export async function listProjectRootCandidates(
   const namesByDir = new Map<string, Set<string>>();
   for (const dir of dirs) {
     namesByDir.set(dir, await importableNames(path.join(workspaceRoot, dir)));
+  }
+  // A folder on the entrypoint's own path that shares its name with an
+  // import is often a coincidence: `examples/streamlit/app.py` imports the
+  // `streamlit` package, not its own folder, and a folder without
+  // `__init__.py` never shadows an installed package. Count such a folder as
+  // the imported package only when it is a regular package or the import
+  // names one of its modules, as `from pkg import routes` does.
+  for (let i = 1; i < dirs.length; i++) {
+    const childDir = dirs[i - 1]!;
+    const child = path.posix.basename(childDir);
+    if (!imports.absolute.includes(child)) {
+      continue;
+    }
+    const childNames = namesByDir.get(childDir) ?? new Set<string>();
+    const importsChildModule = imports.dotted.some((name) => {
+      const parts = name.split(".");
+      return parts[0] === child && childNames.has(parts[1] ?? "");
+    });
+    const isRegularPackage = await isFile(
+      path.join(workspaceRoot, childDir, "__init__.py"),
+    );
+    if (!importsChildModule && !isRegularPackage) {
+      namesByDir.get(dirs[i]!)?.delete(child);
+    }
   }
   const entryNames = namesByDir.get(entryDir) ?? new Set<string>();
   const ownModule = path.posix.basename(relPosix, ".py");
