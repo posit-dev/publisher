@@ -57,5 +57,8 @@
   "metrics_collection_enabled": true,
   "notify_on_share": false,
   "otel_enabled": false,
-  "public_content_status": null
+  "public_content_status": null,
+  "api_key_auth": null,
+  "content_home_enabled": false,
+  "listed": null
 }
