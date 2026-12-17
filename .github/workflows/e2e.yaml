@@ -213,6 +213,9 @@ jobs:
       # Run Cypress tests with positive grep filters.
       # - "release": runs the full set — Connect Server, Connect Cloud, Positron, no-target
       # - Other versions: runs Connect Server + no-target only
+      # TEMPORARY: @uses-posit-connect-cloud is removed from the "release" run
+      # while Connect Cloud staging account retrieval times out. Restore it once
+      # https://github.com/posit-dev/publisher/issues/4532 is resolved.
       - name: Run Cypress tests (${{ matrix.connect-version }})
         id: run_tests
         uses: posit-dev/with-connect@main
@@ -223,7 +226,7 @@ jobs:
           command: |
             cd test/e2e
             if [ "${{ matrix.connect-version }}" = "release" ]; then
-              CYPRESS_BOOTSTRAP_ADMIN_API_KEY=$CONNECT_API_KEY npx cypress run --headless --browser chrome --expose grepTags="@uses-posit-connect-server @uses-posit-connect-cloud @uses-positron @uses-no-target",grepOmitFiltered=true
+              CYPRESS_BOOTSTRAP_ADMIN_API_KEY=$CONNECT_API_KEY npx cypress run --headless --browser chrome --expose grepTags="@uses-posit-connect-server @uses-positron @uses-no-target",grepOmitFiltered=true
             else
               CYPRESS_BOOTSTRAP_ADMIN_API_KEY=$CONNECT_API_KEY npx cypress run --headless --browser chrome --expose grepTags="@uses-posit-connect-server @uses-no-target",grepOmitFiltered=true
             fi
