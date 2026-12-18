@@ -107,6 +107,10 @@ export type ProjectRootChoice = {
   candidates: ProjectRootCandidate[];
   // The relDir to preselect.
   preselected: string;
+  // The roots worth asking about, nearest first: the preselected root, then
+  // each parent that doesn't break an import and holds a dependency file the
+  // folders below it lack. With one option, there is nothing to ask.
+  options: ProjectRootCandidate[];
 };
 
 // Names in a folder that an absolute import could resolve to: subfolders and
@@ -181,6 +185,12 @@ async function existingFiles(absDir: string, names: string[]) {
  * The preselected root is the nearest one at which no import breaks. With no
  * local or relative imports, that is the entrypoint's own folder. If every
  * candidate breaks some import, it is the entrypoint's own folder too.
+ *
+ * Only some roots are worth asking about. A root that breaks an import gives
+ * an app that won't start, and a parent with no new dependency file only adds
+ * files to the bundle. So the options are the preselected root and, above it,
+ * each root that breaks nothing and holds a dependency file that the roots
+ * below it lack.
  *
  * @param workspaceRoot Absolute path of the workspace root.
  * @param relEntrypoint The entrypoint's path relative to the workspace root.
@@ -265,8 +275,34 @@ export async function listProjectRootCandidates(
   }
 
   const usable = candidates.find((c) => c.brokenImports.length === 0);
+  const preselected = usable?.relDir ?? entryDir;
   return {
     candidates,
-    preselected: usable?.relDir ?? entryDir,
+    preselected,
+    options: rootOptions(candidates, preselected),
   };
+}
+
+function rootOptions(
+  candidates: ProjectRootCandidate[],
+  preselected: string,
+): ProjectRootCandidate[] {
+  const start = candidates.findIndex((c) => c.relDir === preselected);
+  if (start < 0) {
+    return [];
+  }
+  // Dependency files already available from a nearer option.
+  const seen = new Set<string>();
+  const options: ProjectRootCandidate[] = [];
+  for (const candidate of candidates.slice(start)) {
+    if (options.length && candidate.brokenImports.length) {
+      continue;
+    }
+    const adds = candidate.dependencyFiles.some((file) => !seen.has(file));
+    if (options.length === 0 || adds) {
+      options.push(candidate);
+      candidate.dependencyFiles.forEach((file) => seen.add(file));
+    }
+  }
+  return options;
 }
