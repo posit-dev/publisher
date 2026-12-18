@@ -990,6 +990,69 @@ resource_files:
       );
     });
 
+    // What execFile rejects with when `quarto inspect` runs past its timeout
+    function inspectTimeout(inspectPath: string): Error {
+      return Object.assign(
+        new Error(`Command failed: quarto inspect ${inspectPath}`),
+        { killed: true, signal: "SIGTERM", stderr: "" },
+      );
+    }
+
+    // Inspecting the given path fails; everything else answers as usual
+    function failInspectOf(failingPath: string) {
+      const outputs: Record<string, string> = {
+        [projectDir]: projectOutput,
+        ...pageOutputs,
+      };
+      mockExecFile.mockImplementation((_cmd: string, args: string[]) => {
+        const inspectPath = args[1] ?? "";
+        const stdout = outputs[inspectPath];
+        return inspectPath === failingPath || stdout === undefined
+          ? Promise.reject(inspectTimeout(inspectPath))
+          : Promise.resolve({ stdout });
+      });
+    }
+
+    test("when inspecting the project fails, each page is configured from its own inspection", async () => {
+      failInspectOf(projectDir);
+
+      const configs = await detector.inferType(projectDir);
+      const byEntrypoint = new Map(configs.map((c) => [c.entrypoint, c]));
+      expect([...byEntrypoint.keys()].sort()).toEqual([
+        "index.qmd",
+        "reticulate.qmd",
+        "rstuff.qmd",
+      ]);
+      expect(byEntrypoint.get("index.qmd")?.title).toBe("Home");
+      expect(byEntrypoint.get("index.qmd")?.quarto?.engines).toEqual([
+        "markdown",
+      ]);
+      expect(byEntrypoint.get("rstuff.qmd")?.r).toEqual({});
+      // Tried once, and reported once, for all three pages
+      expect(inspectedPaths().filter((p) => p === projectDir)).toHaveLength(1);
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining(`quarto inspect failed for ${projectDir}`),
+      );
+    });
+
+    test("when inspecting a page for its `resources:` fails, the rest of the configuration stands", async () => {
+      const postPath = inProject("posts/q.qmd");
+      failInspectOf(postPath);
+
+      const configs = await detector.inferType(projectDir, "_quarto.yml");
+      const files = configs[0]?.files ?? [];
+      expect(configs[0]?.quarto?.engines).toEqual(["knitr", "markdown"]);
+      expect(files).toEqual(
+        expect.arrayContaining(["/posts/q.qmd", "/assets/a.txt"]),
+      );
+      expect(files).not.toContain("/posts/extra.bin");
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining(`quarto inspect failed for ${postPath}`),
+      );
+    });
+
     test("a document outside a project is inspected on its own", async () => {
       const docDir = path.join(path.sep, "my docs");
       const docPath = path.join(docDir, "doc.qmd");
