@@ -672,6 +672,96 @@ describe("findLinkedResources", () => {
     });
   });
 
+  // ---- Quarto includes ----
+
+  describe("Quarto include shortcodes", () => {
+    test("includes the target of an include shortcode", async () => {
+      setupFileContents({
+        "/project/page.qmd": "Intro\n\n{{< include _part.qmd >}}\n",
+        "/project/_part.qmd": "Shared text.\n",
+      });
+      setupFiles({
+        "/project/page.qmd": "file",
+        "/project/_part.qmd": "file",
+      });
+
+      const result = await findLinkedResources("/project", ["/page.qmd"]);
+      expect(result).toEqual(["/_part.qmd"]);
+    });
+
+    test("handles quoted targets with spaces", async () => {
+      setupFileContents({
+        "/project/page.qmd":
+          "{{< include \"parts/_my part.qmd\" >}}\n{{< include 'parts/_other.md' >}}\n",
+        "/project/parts/_my part.qmd": "A\n",
+        "/project/parts/_other.md": "B\n",
+      });
+      setupFiles({
+        "/project/page.qmd": "file",
+        "/project/parts/_my part.qmd": "file",
+        "/project/parts/_other.md": "file",
+      });
+
+      const result = await findLinkedResources("/project", ["/page.qmd"]);
+      expect(result).toContain("/parts/_my part.qmd");
+      expect(result).toContain("/parts/_other.md");
+    });
+
+    test("scans included files for their own includes, images, and data", async () => {
+      setupFileContents({
+        "/project/page.qmd": "{{< include parts/_a.qmd >}}\n",
+        "/project/parts/_a.qmd":
+          '{{< include _b.qmd >}}\n\n![](fig.png)\n\n```{r}\nread.csv("data.csv")\n```\n',
+        "/project/parts/_b.qmd": "Leaf.\n",
+      });
+      setupFiles({
+        "/project/page.qmd": "file",
+        "/project/parts/_a.qmd": "file",
+        "/project/parts/_b.qmd": "file",
+        "/project/parts/fig.png": "file",
+        "/project/parts/data.csv": "file",
+      });
+
+      const result = await findLinkedResources("/project", ["/page.qmd"]);
+      expect(result.sort()).toEqual([
+        "/parts/_a.qmd",
+        "/parts/_b.qmd",
+        "/parts/data.csv",
+        "/parts/fig.png",
+      ]);
+    });
+
+    test("resolves leading-/ include targets from the project root", async () => {
+      setupFileContents({
+        "/project/posts/page.qmd": "{{< include /_shared.qmd >}}\n",
+        "/project/_shared.qmd": "Shared.\n",
+      });
+      setupFiles({
+        "/project/posts/page.qmd": "file",
+        "/project/_shared.qmd": "file",
+      });
+
+      const result = await findLinkedResources("/project", ["/posts/page.qmd"]);
+      expect(result).toEqual(["/_shared.qmd"]);
+    });
+
+    test("survives files that include each other", async () => {
+      setupFileContents({
+        "/project/page.qmd": "{{< include _a.qmd >}}\n",
+        "/project/_a.qmd": "{{< include _b.qmd >}}\n",
+        "/project/_b.qmd": "{{< include _a.qmd >}}\n",
+      });
+      setupFiles({
+        "/project/page.qmd": "file",
+        "/project/_a.qmd": "file",
+        "/project/_b.qmd": "file",
+      });
+
+      const result = await findLinkedResources("/project", ["/page.qmd"]);
+      expect(result.sort()).toEqual(["/_a.qmd", "/_b.qmd"]);
+    });
+  });
+
   // ---- Non-existent paths ----
 
   describe("non-existent path filtering", () => {

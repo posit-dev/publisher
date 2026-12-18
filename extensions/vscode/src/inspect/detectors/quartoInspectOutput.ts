@@ -26,6 +26,8 @@ interface QuartoProjectConfig {
 
 interface QuartoFilesData {
   input?: string[];
+  // Files matched by `resources:` in the project config
+  resources?: string[];
   configResources?: string[];
 }
 
@@ -47,6 +49,8 @@ export interface QuartoInspectData {
   };
   engines?: string[];
   files?: QuartoFilesData;
+  // Files matched by `resources:` in an inspected document's metadata
+  resources?: string[];
   formats?: {
     html?: {
       metadata?: QuartoMetadata;
@@ -153,6 +157,19 @@ export class QuartoInspectOutput {
     return [];
   }
 
+  /**
+   * Files matched by `resources:` globs, which Quarto copies into the output
+   * as-is. Covers both the project config and the inspected document.
+   */
+  resources(): string[] {
+    return [
+      ...(this.data.files?.resources ??
+        this.data.project?.files?.resources ??
+        []),
+      ...(this.data.resources ?? []),
+    ];
+  }
+
   fileInfoResources(): string[] {
     if (!this.data.fileInformation) {
       return [];
@@ -193,6 +210,7 @@ export class QuartoInspectOutput {
   projectRequiredFiles(): string[] {
     return [
       ...this.inputFiles(),
+      ...this.resources(),
       ...this.configResources(),
       ...this.fileInfoResources(),
       ...this.prePostRenderFiles(),

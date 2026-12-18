@@ -309,15 +309,31 @@ export class QuartoDetector implements ContentTypeDetector {
     const files: string[] = [];
 
     for (const inputFile of inspectOutput.projectRequiredFiles()) {
-      const relPath = path.isAbsolute(inputFile)
-        ? path.relative(baseDir, inputFile)
-        : inputFile;
+      const relPath = path
+        .relative(baseDir, path.resolve(baseDir, inputFile))
+        .split(path.sep)
+        .join("/");
+
+      // Quarto lists some of its own files, such as the extensions it ships
+      // with, by absolute path. Only files in the project can be bundled.
+      if (
+        relPath === ".." ||
+        relPath.startsWith("../") ||
+        path.isAbsolute(relPath)
+      ) {
+        logger.debug(
+          `[quarto] skipping file outside the project directory: ${inputFile}`,
+        );
+        continue;
+      }
 
       // Skip files within _extensions directory (handled separately)
       if (relPath.startsWith("_extensions")) {
         continue;
       }
-      files.push(`/${relPath}`);
+      if (!files.includes(`/${relPath}`)) {
+        files.push(`/${relPath}`);
+      }
     }
 
     await this.includeSpecialYmlFiles(baseDir, files, cfg);
