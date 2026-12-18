@@ -28,7 +28,28 @@ interface QuartoFilesData {
   input?: string[];
   // Files matched by `resources:` in the project config
   resources?: string[];
+  // The project's _quarto.yml and the like; empty or missing outside a project
+  config?: string[];
   configResources?: string[];
+}
+
+interface FileInformation {
+  // Every `{{< include >}}`, nested ones too. Targets are relative to the
+  // directory of the page being rendered, which is where Quarto resolves
+  // them, even for an include inside an included file.
+  includeMap?: { source: string; target: string }[];
+  metadata?: {
+    resource_files?: string[];
+    // Unexpanded globs, a string or a list; Quarto expands them only when
+    // the document itself is inspected, into top-level `resources`
+    resources?: unknown;
+  };
+}
+
+// Joins a path from a document to the document's directory. The directory
+// is relative only if Quarto didn't report the project directory.
+function joinUnlessAbsolute(dir: string, file: string): string {
+  return path.isAbsolute(file) ? file : path.join(dir, file);
 }
 
 /**
@@ -40,16 +61,18 @@ export interface QuartoInspectData {
   quarto?: {
     version?: string;
   };
+  // The project directory, when a project directory is inspected
   dir?: string;
+  // The enclosing project, when a file inside one is inspected
   project?: {
     dir?: string;
-    engines?: string[];
     config?: QuartoProjectConfig;
     files?: QuartoFilesData;
   };
   engines?: string[];
   files?: QuartoFilesData;
-  // Files matched by `resources:` in an inspected document's metadata
+  // Files matched by `resources:` in an inspected document's front matter,
+  // relative to the project directory. Only set when a file is inspected.
   resources?: string[];
   formats?: {
     html?: {
@@ -71,14 +94,9 @@ export interface QuartoInspectData {
       };
     };
   };
-  fileInformation?: Record<
-    string,
-    {
-      metadata?: {
-        resource_files?: string[];
-      };
-    }
-  >;
+  // Keyed by document path: relative to the project directory when a
+  // project is inspected, as given on the command line when a file is
+  fileInformation?: Record<string, FileInformation>;
   config?: QuartoProjectConfig;
 }
 
@@ -100,18 +118,25 @@ export class QuartoInspectOutput {
   }
 
   /**
-   * Engines needed to render the content. When a file inside a Quarto project
-   * is inspected, the top-level `engines` covers only that file, but the
-   * whole project is bundled and rendered, so include `project.engines` too.
+   * Engines needed to render what was inspected, including code pulled in
+   * with `{{< include >}}`. Quarto reports them from the documents' content,
+   * whether or not R or Python is installed.
    */
   get engines(): string[] {
-    const engines = [...(this.data.engines ?? [])];
-    for (const engine of this.data.project?.engines ?? []) {
-      if (!engines.includes(engine)) {
-        engines.push(engine);
-      }
-    }
-    return engines;
+    return this.data.engines ?? [];
+  }
+
+  /**
+   * The project directory. A document outside any project is reported as a
+   * project of its own, in its own directory.
+   */
+  get projectDir(): string | undefined {
+    return this.data.dir ?? this.data.project?.dir;
+  }
+
+  /** Whether an inspected file belongs to a project with a _quarto.yml. */
+  get isFileInProject(): boolean {
+    return (this.data.project?.files?.config ?? []).length > 0;
   }
 
   get htmlMetadata(): QuartoMetadata {
@@ -159,9 +184,9 @@ export class QuartoInspectOutput {
 
   /**
    * Files matched by `resources:` globs, which Quarto copies into the output
-   * as-is. Covers both the project config and the inspected document.
-   * Project files are under `project.files` when a file is inspected and
-   * under top-level `files` when the project directory is; only one is set.
+   * as-is: the project's, plus the inspected document's when a file is
+   * inspected. Project files are under `project.files` when a file is
+   * inspected and under top-level `files` when the project directory is.
    */
   resources(): string[] {
     return [
@@ -172,22 +197,49 @@ export class QuartoInspectOutput {
     ];
   }
 
+  /** Absolute path of each document Quarto reported details for. */
+  private documents(): { docPath: string; info: FileInformation }[] {
+    return Object.entries(this.data.fileInformation ?? {}).map(
+      ([file, info]) => ({ docPath: this.resolve(file), info }),
+    );
+  }
+
+  /** `resource_files` from each document's front matter, as absolute paths. */
   fileInfoResources(): string[] {
-    if (!this.data.fileInformation) {
-      return [];
-    }
-    const result: string[] = [];
-    for (const [file, fileInfo] of Object.entries(this.data.fileInformation)) {
-      // Entries are relative to the document that declares them
-      const docDir = path.dirname(file);
-      for (const rf of fileInfo.metadata?.resource_files ?? []) {
-        const resolved = path.isAbsolute(rf) ? rf : path.join(docDir, rf);
-        if (!result.includes(resolved)) {
-          result.push(resolved);
-        }
-      }
-    }
-    return result;
+    return this.documents().flatMap(({ docPath, info }) =>
+      (info.metadata?.resource_files ?? []).map((rf) =>
+        joinUnlessAbsolute(path.dirname(docPath), rf),
+      ),
+    );
+  }
+
+  /**
+   * Files that documents pull in with `{{< include >}}`, as absolute paths.
+   * They aren't inputs, since their names start with `_`, but they must be
+   * deployed for the including page to render.
+   */
+  includeFiles(): string[] {
+    return this.documents().flatMap(({ docPath, info }) => {
+      const pageDir = path.dirname(docPath);
+      return (info.includeMap ?? []).map(({ target }) =>
+        target.startsWith("/")
+          ? path.join(this.projectDir ?? pageDir, target)
+          : joinUnlessAbsolute(pageDir, target),
+      );
+    });
+  }
+
+  /**
+   * Documents whose front matter has `resources:`. Quarto expands those
+   * globs only when the document itself is inspected.
+   */
+  documentsDeclaringResources(): string[] {
+    return this.documents()
+      .filter(({ info }) => {
+        const globs = info.metadata?.resources;
+        return Array.isArray(globs) ? globs.length > 0 : !!globs;
+      })
+      .map(({ docPath }) => docPath);
   }
 
   prePostRenderFiles(): string[] {
@@ -209,14 +261,25 @@ export class QuartoInspectOutput {
     return files;
   }
 
+  /**
+   * Every file Quarto needs to render what was inspected, as absolute paths.
+   * Some may be outside the project, such as extensions that ship with Quarto.
+   */
   projectRequiredFiles(): string[] {
     return [
       ...this.inputFiles(),
       ...this.resources(),
       ...this.configResources(),
-      ...this.fileInfoResources(),
       ...this.prePostRenderFiles(),
-    ];
+    ]
+      .map((file) => this.resolve(file))
+      .concat(this.fileInfoResources(), this.includeFiles());
+  }
+
+  // Quarto reports paths either absolute or relative to the project directory
+  private resolve(file: string): string {
+    const projectDir = this.projectDir;
+    return projectDir === undefined ? file : path.resolve(projectDir, file);
   }
 
   getTitle(entrypointName: string): string {
