@@ -46,12 +46,6 @@ interface FileInformation {
   };
 }
 
-// Joins a path from a document to the document's directory. The directory
-// is relative only if Quarto didn't report the project directory.
-function joinUnlessAbsolute(dir: string, file: string): string {
-  return path.isAbsolute(file) ? file : path.join(dir, file);
-}
-
 /**
  * Parsed output from `quarto inspect <path>`.
  * Only the fields we use are included; the rest are
@@ -108,9 +102,12 @@ export interface QuartoInspectData {
  */
 export class QuartoInspectOutput {
   readonly data: QuartoInspectData;
+  // Where relative paths are resolved if Quarto doesn't report a project dir
+  private readonly baseDir: string;
 
-  constructor(jsonOutput: string) {
+  constructor(jsonOutput: string, baseDir: string) {
     this.data = JSON.parse(jsonOutput) as QuartoInspectData;
+    this.baseDir = baseDir;
   }
 
   get version(): string {
@@ -134,9 +131,15 @@ export class QuartoInspectOutput {
     return this.data.dir ?? this.data.project?.dir;
   }
 
-  /** Whether an inspected file belongs to a project with a _quarto.yml. */
-  get isFileInProject(): boolean {
-    return (this.data.project?.files?.config ?? []).length > 0;
+  /** Whether what was inspected belongs to a project with a _quarto.yml. */
+  get isInProject(): boolean {
+    return (this.projectFiles.config ?? []).length > 0;
+  }
+
+  // The project's file lists: under `project.files` when a file is inspected,
+  // under top-level `files` when the project directory is
+  private get projectFiles(): QuartoFilesData {
+    return this.data.project?.files ?? this.data.files ?? {};
   }
 
   get htmlMetadata(): QuartoMetadata {
@@ -160,39 +163,23 @@ export class QuartoInspectOutput {
   }
 
   inputFiles(): string[] {
-    if (this.data.files?.input) {
-      return this.data.files.input;
-    }
-    if (this.data.project?.files?.input) {
-      return this.data.project.files.input;
-    }
-    if (this.data.fileInformation) {
-      return Object.keys(this.data.fileInformation);
-    }
-    return [];
+    return (
+      this.projectFiles.input ?? Object.keys(this.data.fileInformation ?? {})
+    );
   }
 
   configResources(): string[] {
-    if (this.data.project?.files?.configResources) {
-      return this.data.project.files.configResources;
-    }
-    if (this.data.files?.configResources) {
-      return this.data.files.configResources;
-    }
-    return [];
+    return this.projectFiles.configResources ?? [];
   }
 
   /**
    * Files matched by `resources:` globs, which Quarto copies into the output
    * as-is: the project's, plus the inspected document's when a file is
-   * inspected. Project files are under `project.files` when a file is
-   * inspected and under top-level `files` when the project directory is.
+   * inspected.
    */
   resources(): string[] {
     return [
-      ...(this.data.project?.files?.resources ??
-        this.data.files?.resources ??
-        []),
+      ...(this.projectFiles.resources ?? []),
       ...(this.data.resources ?? []),
     ];
   }
@@ -208,7 +195,7 @@ export class QuartoInspectOutput {
   fileInfoResources(): string[] {
     return this.documents().flatMap(({ docPath, info }) =>
       (info.metadata?.resource_files ?? []).map((rf) =>
-        joinUnlessAbsolute(path.dirname(docPath), rf),
+        path.resolve(path.dirname(docPath), rf),
       ),
     );
   }
@@ -223,8 +210,8 @@ export class QuartoInspectOutput {
       const pageDir = path.dirname(docPath);
       return (info.includeMap ?? []).map(({ target }) =>
         target.startsWith("/")
-          ? path.join(this.projectDir ?? pageDir, target)
-          : joinUnlessAbsolute(pageDir, target),
+          ? this.resolve(target.slice(1))
+          : path.resolve(pageDir, target),
       );
     });
   }
@@ -278,8 +265,7 @@ export class QuartoInspectOutput {
 
   // Quarto reports paths either absolute or relative to the project directory
   private resolve(file: string): string {
-    const projectDir = this.projectDir;
-    return projectDir === undefined ? file : path.resolve(projectDir, file);
+    return path.resolve(this.projectDir ?? this.baseDir, file);
   }
 
   getTitle(entrypointName: string): string {
