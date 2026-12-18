@@ -102,6 +102,40 @@ describe("listProjectRootCandidates", () => {
     ]);
     // No local imports: keep today's behavior.
     expect(choice.preselected).toBe("proj/my app");
+    // Each parent brings dependency files the folders below it lack.
+    expect(choice.options.map((o) => o.relDir)).toEqual([
+      "proj/my app",
+      "proj",
+      ".",
+    ]);
+  });
+
+  test("offers only roots that bring a new dependency file", async () => {
+    writeFiles(tmp, {
+      "requirements.txt": "",
+      "proj/requirements.txt": "",
+      "proj/app/app.py": "import flask\napp = flask.Flask(__name__)\n",
+    });
+    const choice = await listProjectRootCandidates(
+      tmp,
+      "proj/app/app.py",
+      ContentType.PYTHON_FLASK,
+    );
+    // The workspace root's requirements.txt adds nothing over proj's.
+    expect(choice.options.map((o) => o.relDir)).toEqual(["proj/app", "proj"]);
+  });
+
+  test("a single working root leaves nothing to ask", async () => {
+    writeFiles(tmp, {
+      "sub/app.py": "import flask\napp = flask.Flask(__name__)\n",
+    });
+    const choice = await listProjectRootCandidates(
+      tmp,
+      "sub/app.py",
+      ContentType.PYTHON_FLASK,
+    );
+    expect(choice.candidates.map((c) => c.relDir)).toEqual(["sub", "."]);
+    expect(choice.options.map((o) => o.relDir)).toEqual(["sub"]);
   });
 
   test("leaves out parents an import-based app can't be imported from", async () => {
@@ -136,6 +170,7 @@ describe("listProjectRootCandidates", () => {
     expect(choice.candidates[0]!.brokenImports).toEqual(["zendesk_mcp"]);
     expect(choice.candidates[1]!.brokenImports).toEqual([]);
     expect(choice.candidates[2]!.brokenImports).toEqual(["zendesk_mcp"]);
+    expect(choice.options.map((o) => o.relDir)).toEqual(["repo"]);
   });
 
   test("a relative import sets a minimum depth", async () => {
@@ -170,6 +205,7 @@ describe("listProjectRootCandidates", () => {
     expect(choice.preselected).toBe("flat");
     expect(choice.candidates[0]!.brokenImports).toEqual([]);
     expect(choice.candidates[1]!.brokenImports).toEqual(["helpers"]);
+    expect(choice.options.map((o) => o.relDir)).toEqual(["flat"]);
   });
 
   test("Streamlit keeps sibling imports working from any root", async () => {
@@ -240,5 +276,6 @@ describe("listProjectRootCandidates", () => {
       ContentType.PYTHON_FLASK,
     );
     expect(choice.preselected).toBe("p");
+    expect(choice.options.map((o) => o.relDir)).toEqual(["p"]);
   });
 });

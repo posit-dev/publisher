@@ -80,6 +80,7 @@ import {
 import {
   canMoveProjectRoot,
   listProjectRootCandidates,
+  ProjectRootChoice,
 } from "src/inspect/projectRoot";
 import {
   AppObjectChoice,
@@ -182,6 +183,8 @@ export async function newDeployment(
     scriptLanguage?: ScriptLanguage;
     // The workspace-relative project root last picked, with forward slashes.
     projectRoot?: string;
+    // The project roots considered for this entrypoint (see listRootChoice).
+    rootChoice?: ProjectRootChoice;
     // The app object decision for import-based Python content (see
     // prepareAppObject).
     appObjectChoice?: AppObjectChoice;
@@ -899,16 +902,26 @@ export async function newDeployment(
       .join("/");
   };
 
-  // The project root picker appears for Python apps whose entrypoint is not
-  // at the top level of the workspace.
-  const needsProjectRootStep = (): boolean => {
+  // The project root can move for Python apps whose entrypoint is not at the
+  // top level of the workspace. List the roots worth considering.
+  const listRootChoice = async (): Promise<ProjectRootChoice | undefined> => {
     const insRes = newDeploymentData.entrypoint.inspectionResult;
+    const root = workspaces.path();
     const relPath = relEntrypointPath();
-    return Boolean(
-      insRes &&
-      relPath &&
-      relPath.includes("/") &&
-      canMoveProjectRoot(insRes.configuration.type),
+    if (
+      !insRes ||
+      !root ||
+      !relPath ||
+      !relPath.includes("/") ||
+      !canMoveProjectRoot(insRes.configuration.type)
+    ) {
+      return undefined;
+    }
+    const type = insRes.configuration.type;
+    return await showProgress(
+      "Scanning::newDeployment",
+      viewId,
+      async () => await listProjectRootCandidates(root, relPath, type),
     );
   };
 
@@ -918,11 +931,56 @@ export async function newDeployment(
     const data = newDeploymentData.entrypoint;
     data.finalResult = data.inspectionResult;
     data.appObjectChoice = undefined;
-    if (needsProjectRootStep()) {
+    data.rootChoice = await listRootChoice();
+    if (!data.rootChoice) {
+      data.projectRoot = undefined;
+      return await nextStepAfterProjectRoot(state);
+    }
+    // Ask only when more than one folder would work and they differ in the
+    // dependency files they bring.
+    if (data.rootChoice.options.length > 1) {
       return pushStep(step.INPUT_PROJECT_ROOT, state);
     }
-    data.projectRoot = undefined;
+    if (!(await useProjectRoot(data.rootChoice.preselected))) {
+      return undefined;
+    }
     return await nextStepAfterProjectRoot(state);
+  }
+
+  // Rebuild the inspection result against the project root `relDir`.
+  // Returns false when that fails.
+  async function useProjectRoot(relDir: string): Promise<boolean> {
+    const data = newDeploymentData.entrypoint;
+    const insRes = data.inspectionResult;
+    const root = workspaces.path();
+    const relPath = relEntrypointPath();
+    if (!insRes || !root || !relPath) {
+      return false;
+    }
+    data.projectRoot = relDir;
+    if (relDir === path.posix.dirname(relPath)) {
+      data.finalResult = insRes;
+      return true;
+    }
+    try {
+      data.finalResult = await showProgress(
+        "Scanning::newDeployment",
+        viewId,
+        async () =>
+          await rebaseInspectionResult(insRes, root, relDir, {
+            pythonPath: lastInspectionContext?.pythonPath,
+            rPath: lastInspectionContext?.rPath,
+          }),
+      );
+      return true;
+    } catch (error: unknown) {
+      const summary = getSummaryStringFromError(
+        "newDeployment, rebaseInspectionResult",
+        error,
+      );
+      window.showErrorMessage(`Unable to deploy from ${relDir}. ${summary}`);
+      return false;
+    }
   }
 
   async function nextStepAfterProjectRoot(
@@ -1015,55 +1073,45 @@ export async function newDeployment(
     stepHistoryFlush(step.INPUT_PROJECT_ROOT);
 
     const data = newDeploymentData.entrypoint;
-    const insRes = data.inspectionResult;
     const root = workspaces.path();
     const relPath = relEntrypointPath();
-    if (!insRes || !root || !relPath || !lastInspectionContext) {
+    const choice = data.rootChoice;
+    if (!root || !relPath || !choice) {
       return;
     }
-    const type = insRes.configuration.type;
     const entryDir = path.posix.dirname(relPath);
 
-    const choice = await showProgress(
-      "Scanning::newDeployment",
-      viewId,
-      async () => await listProjectRootCandidates(root, relPath, type),
-    );
-
-    const items: QuickPickItemWithRelDir[] = choice.candidates.map(
-      (candidate) => {
-        const description = candidate.dependencyFiles.length
-          ? candidate.dependencyFiles.join(", ")
-          : "no dependency files";
-        const isWorkspaceRoot = candidate.relDir === ".";
-        return {
-          iconPath: new ThemeIcon(isWorkspaceRoot ? "root-folder" : "folder"),
-          label: isWorkspaceRoot
-            ? `${path.basename(root)} (workspace root)`
-            : candidate.relDir,
-          description:
-            candidate.relDir === entryDir
-              ? `entrypoint's folder · ${description}`
-              : description,
-          detail: candidate.brokenImports.length
-            ? `$(warning) imports would break: ${candidate.brokenImports.join(", ")}`
-            : undefined,
-          relDir: candidate.relDir,
-        };
-      },
-    );
+    const items: QuickPickItemWithRelDir[] = choice.options.map((option) => {
+      const deps = option.dependencyFiles.length
+        ? `uses ${option.dependencyFiles.join(", ")}`
+        : "no dependency file";
+      const isWorkspaceRoot = option.relDir === ".";
+      return {
+        iconPath: new ThemeIcon(isWorkspaceRoot ? "root-folder" : "folder"),
+        label: isWorkspaceRoot ? path.basename(root) : option.relDir,
+        description:
+          option.relDir === entryDir
+            ? `just this folder · ${deps}`
+            : `everything in this folder · ${deps}`,
+        relDir: option.relDir,
+      };
+    });
+    // Without a dependency file the deploy fails, so suggest the nearest
+    // folder that has one.
+    const suggested =
+      choice.options.find((o) => o.dependencyFiles.length) ?? choice.options[0];
     const wanted =
       data.projectRoot &&
-      choice.candidates.some((c) => c.relDir === data.projectRoot)
+      choice.options.some((o) => o.relDir === data.projectRoot)
         ? data.projectRoot
-        : choice.preselected;
+        : suggested?.relDir;
     const activeItem = items.find((item) => item.relDir === wanted);
 
     const pick = await input.showQuickPick({
       title: state.title,
       step: 0,
       totalSteps: 0,
-      placeholder: `Select the project root for ${relPath}. Publisher deploys from this folder, and your app runs with it as the working directory.`,
+      placeholder: `Deploy ${path.posix.basename(relPath)} from which folder?`,
       items,
       activeItem,
       buttons: [],
@@ -1073,31 +1121,8 @@ export async function newDeployment(
     if (!pick || !isQuickPickItemWithRelDir(pick)) {
       return;
     }
-
-    data.projectRoot = pick.relDir;
-    if (pick.relDir === entryDir) {
-      data.finalResult = insRes;
-    } else {
-      try {
-        data.finalResult = await showProgress(
-          "Scanning::newDeployment",
-          viewId,
-          async () =>
-            await rebaseInspectionResult(insRes, root, pick.relDir, {
-              pythonPath: lastInspectionContext?.pythonPath,
-              rPath: lastInspectionContext?.rPath,
-            }),
-        );
-      } catch (error: unknown) {
-        const summary = getSummaryStringFromError(
-          "newDeployment, rebaseInspectionResult",
-          error,
-        );
-        window.showErrorMessage(
-          `Unable to use ${pick.relDir} as the project root. ${summary}`,
-        );
-        return;
-      }
+    if (!(await useProjectRoot(pick.relDir))) {
+      return;
     }
     return await nextStepAfterProjectRoot(state);
   }
