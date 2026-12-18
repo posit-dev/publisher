@@ -25,27 +25,28 @@ The mock exposes control endpoints for tests:
 
 ## What's tested
 
-All 17 entries in the `Method` constant have corresponding test files, mock routes, and fixtures.
+All 18 entries in the `Method` constant have corresponding test files, mock routes, and fixtures.
 
-| Method               | Connect Path                                        |
-| -------------------- | --------------------------------------------------- |
-| `TestAuthentication` | `GET /__api__/v1/user`                              |
-| `GetCurrentUser`     | `GET /__api__/v1/user`                              |
-| `ContentDetails`     | `GET /__api__/v1/content/:id`                       |
-| `CreateDeployment`   | `POST /__api__/v1/content`                          |
-| `UpdateDeployment`   | `PATCH /__api__/v1/content/:id`                     |
-| `GetEnvVars`         | `GET /__api__/v1/content/:id/environment`           |
-| `SetEnvVars`         | `PATCH /__api__/v1/content/:id/environment`         |
-| `GetVanityURL`       | `GET /__api__/v1/content/:id/vanity`                |
-| `SetVanityURL`       | `PUT /__api__/v1/content/:id/vanity`                |
-| `UploadBundle`       | `POST /__api__/v1/content/:id/bundles`              |
-| `DeployBundle`       | `POST /__api__/v1/content/:id/deploy`               |
-| `WaitForTask`        | `GET /__api__/v1/tasks/:id?first=N`                 |
-| `ValidateDeployment` | `GET /content/:id/`                                 |
-| `GetIntegrations`    | `GET /__api__/v1/oauth/integrations`                |
-| `GetSettings`        | 7 endpoints (see below)                             |
-| `LatestBundleID`     | `GET /__api__/v1/content/:id`                       |
-| `DownloadBundle`     | `GET /__api__/v1/content/:id/bundles/:bid/download` |
+| Method                     | Connect Path                                        |
+| -------------------------- | --------------------------------------------------- |
+| `TestAuthentication`       | `GET /__api__/v1/user`                              |
+| `GetCurrentUser`           | `GET /__api__/v1/user`                              |
+| `ContentDetails`           | `GET /__api__/v1/content/:id`                       |
+| `CreateDeployment`         | `POST /__api__/v1/content`                          |
+| `UpdateDeployment`         | `PATCH /__api__/v1/content/:id`                     |
+| `GetEnvVars`               | `GET /__api__/v1/content/:id/environment`           |
+| `SetEnvVars`               | `PATCH /__api__/v1/content/:id/environment`         |
+| `GetVanityURL`             | `GET /__api__/v1/content/:id/vanity`                |
+| `SetVanityURL`             | `PUT /__api__/v1/content/:id/vanity`                |
+| `UploadBundle`             | `POST /__api__/v1/content/:id/bundles`              |
+| `UploadBundleWithMetadata` | `POST /__api__/v1/content/:id/bundles` (multipart)  |
+| `DeployBundle`             | `POST /__api__/v1/content/:id/deploy`               |
+| `WaitForTask`              | `GET /__api__/v1/tasks/:id?first=N`                 |
+| `ValidateDeployment`       | `GET /content/:id/`                                 |
+| `GetIntegrations`          | `GET /__api__/v1/oauth/integrations`                |
+| `GetSettings`              | 7 endpoints (see below)                             |
+| `LatestBundleID`           | `GET /__api__/v1/content/:id`                       |
+| `DownloadBundle`           | `GET /__api__/v1/content/:id/bundles/:bid/download` |
 
 `GetSettings` calls 7 endpoints in sequence: `/__api__/v1/user`, `/__api__/server_settings`, `/__api__/server_settings/applications`, `/__api__/server_settings/scheduler[/{appMode}]`, `/__api__/v1/server_settings/python`, `/__api__/v1/server_settings/r`, `/__api__/v1/server_settings/quarto`.
 

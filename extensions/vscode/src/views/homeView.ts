@@ -621,6 +621,10 @@ export class HomeViewProvider implements WebviewViewProvider, Disposable {
               existingCreatedAt,
               secrets,
               rPath: r?.rPath,
+              // Don't look for a git repository above the workspace folder.
+              gitSearchRoot: workspace.getWorkspaceFolder(
+                Uri.file(absProjectDir),
+              )?.uri.fsPath,
               positronR: positron.r,
               clientVersion,
               onProgress,

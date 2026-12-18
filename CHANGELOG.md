@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- When you deploy from a git repository to Posit Connect 2025.12.0 or later, Publisher includes the repository URL, branch, commit, and the first line of the commit message with the bundle, so Connect can show which source a deployment came from. The commit has a `-dirty` suffix when the project directory has uncommitted changes. (#3344)
+
 ## [2.14.0]
 
 ### Added

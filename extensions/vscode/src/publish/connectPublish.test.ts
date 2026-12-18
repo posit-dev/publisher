@@ -152,6 +152,12 @@ vi.mock("./dependencies", () => ({
   readPythonRequirements: vi.fn().mockResolvedValue(undefined),
 }));
 
+// Mock git detection (spawns git); keep the real version check.
+vi.mock("./gitMetadata", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./gitMetadata")>()),
+  detectGitMetadata: vi.fn().mockResolvedValue(undefined),
+}));
+
 // Mock R library mapper
 vi.mock("./rLibraryMapper", () => ({
   libraryToManifestPackages: vi
@@ -534,6 +540,105 @@ describe("connectPublish", () => {
       bundle.bundleSize,
       bundle.bundleChecksum,
       undefined, // signal
+      undefined, // metadata
+    );
+  });
+
+  describe("source control metadata", () => {
+    const GIT_METADATA = {
+      source: "git" as const,
+      source_repo: "https://github.com/org/repo.git",
+      source_branch: "main",
+      source_commit: "abc123",
+    };
+
+    function optsWithServerVersion(
+      version: string | undefined,
+      overrides: Parameters<typeof makeOptions>[0] = {},
+    ) {
+      const api = makeMockApi();
+      const settings = makeSettings();
+      settings.general.version = version;
+      vi.mocked(api.getSettings).mockResolvedValue(settings);
+      return makeOptions({ gitSearchRoot: "/projects", ...overrides, api });
+    }
+
+    test("uploads git metadata to Connect 2025.12.0+", async () => {
+      const { detectGitMetadata } = await import("./gitMetadata");
+      vi.mocked(detectGitMetadata).mockResolvedValueOnce(GIT_METADATA);
+      const opts = optsWithServerVersion("2025.12.0");
+      await connectPublish(opts);
+
+      const bundle = await firstBundleResult();
+      expect(detectGitMetadata).toHaveBeenCalledWith(
+        "/projects/myapp",
+        "/projects",
+        undefined,
+      );
+      expect(opts.api.uploadBundle).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        bundle.bundleSize,
+        bundle.bundleChecksum,
+        undefined,
+        GIT_METADATA,
+      );
+      const events = vi
+        .mocked(opts.onProgress)
+        .mock.calls.map(([e]) => e)
+        .filter((e) => e.message === "Including source control metadata");
+      expect(events).toHaveLength(1);
+      expect(events[0]?.data).toEqual(GIT_METADATA);
+    });
+
+    test("cancel during git detection stops before the upload", async () => {
+      const { detectGitMetadata } = await import("./gitMetadata");
+      const controller = new AbortController();
+      vi.mocked(detectGitMetadata).mockImplementationOnce(() => {
+        controller.abort();
+        return Promise.resolve(undefined);
+      });
+      const opts = optsWithServerVersion("2025.12.0");
+      opts.signal = controller.signal;
+
+      await expect(connectPublish(opts)).rejects.toThrow(CanceledError);
+      expect(detectGitMetadata).toHaveBeenCalledWith(
+        "/projects/myapp",
+        "/projects",
+        controller.signal,
+      );
+      expect(opts.api.uploadBundle).not.toHaveBeenCalled();
+    });
+
+    test("plain upload when not in a git repo", async () => {
+      const opts = optsWithServerVersion("2026.01.0");
+      await connectPublish(opts);
+      expect(opts.api.uploadBundle).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        expect.anything(),
+        undefined,
+        undefined,
+      );
+    });
+
+    test("skips git detection without a search root", async () => {
+      const { detectGitMetadata } = await import("./gitMetadata");
+      const opts = optsWithServerVersion("2025.12.0", {
+        gitSearchRoot: undefined,
+      });
+      await connectPublish(opts);
+      expect(detectGitMetadata).not.toHaveBeenCalled();
+    });
+
+    test.each([["2025.11.0"], [""], [undefined]])(
+      "skips git detection for server version %j",
+      async (version) => {
+        const { detectGitMetadata } = await import("./gitMetadata");
+        await connectPublish(optsWithServerVersion(version));
+        expect(detectGitMetadata).not.toHaveBeenCalled();
+      },
     );
   });
 
