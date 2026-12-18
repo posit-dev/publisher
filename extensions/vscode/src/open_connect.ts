@@ -34,12 +34,29 @@ export async function promptOpenConnectContent(
     return;
   }
   await handleConnectUri(
-    Uri.from({
-      scheme: "vscode",
-      authority: "posit.publisher",
-      path: "/connect",
-      query: `server=${encodeURIComponent(serverUrl)}&content=${encodeURIComponent(contentGuid)}`,
-    }),
+    connectUri(serverUrl, contentGuid),
+    storageDir,
+    publisherStateReady,
+  );
+}
+
+// Windows opened on a `connect-content://<protocol>@<host>/<guid>` folder
+// (Workbench, recent workspaces, `--folder-uri`) are replaced by the content's
+// real local folder.
+export async function openConnectContentWorkspace(
+  storageDir: string,
+  publisherStateReady: Promise<PublisherState>,
+) {
+  const folder = workspace.workspaceFolders?.[0]?.uri;
+  if (folder?.scheme !== "connect-content") {
+    return;
+  }
+  const server = /^https?@/.test(folder.authority)
+    ? folder.authority.replace("@", "://")
+    : `https://${folder.authority}`;
+  const [content = ""] = folder.path.split("/").filter(Boolean);
+  await handleConnectUri(
+    connectUri(server, content),
     storageDir,
     publisherStateReady,
   );
@@ -94,4 +111,13 @@ export async function handleConnectUri(
       `Unable to open Connect content ${content}: ${describeError(error)}`,
     );
   }
+}
+
+function connectUri(server: string, content: string) {
+  return Uri.from({
+    scheme: "vscode",
+    authority: "posit.publisher",
+    path: "/connect",
+    query: `server=${encodeURIComponent(server)}&content=${encodeURIComponent(content)}`,
+  });
 }

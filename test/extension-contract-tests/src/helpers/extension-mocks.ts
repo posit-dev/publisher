@@ -102,6 +102,7 @@ vi.mock("src/llm", () => ({
 
 vi.mock("src/open_connect", () => ({
   handleConnectUri: vi.fn(),
+  openConnectContentWorkspace: vi.fn(),
   promptOpenConnectContent: vi.fn(() => Promise.resolve()),
 }));
 

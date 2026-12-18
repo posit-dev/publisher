@@ -26,7 +26,11 @@ import { logger } from "./logging";
 import { verifyCertificates } from "./settings";
 import { copySystemInfoCommand } from "src/commands";
 import { registerLLMTooling } from "./llm";
-import { handleConnectUri, promptOpenConnectContent } from "./open_connect";
+import {
+  handleConnectUri,
+  openConnectContentWorkspace,
+  promptOpenConnectContent,
+} from "./open_connect";
 
 const STATE_CONTEXT = "posit.publish.state";
 
@@ -182,6 +186,11 @@ export function activate(context: ExtensionContext) {
         );
       },
     }),
+  );
+
+  openConnectContentWorkspace(
+    context.globalStorageUri.fsPath,
+    publisherStateReady,
   );
 
   // Is our workspace trusted?

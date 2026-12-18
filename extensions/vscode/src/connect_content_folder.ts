@@ -1,6 +1,6 @@
 // Copyright (C) 2026 by Posit Software, PBC.
 
-import { commands } from "vscode";
+import { ProgressLocation, commands, window } from "vscode";
 import { createWriteStream } from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -112,12 +112,13 @@ export async function prepareConnectContentFolder(
   if (!isSafeID(content.bundle_id)) {
     throw new Error(`Invalid bundle ID ${content.bundle_id}`);
   }
+  const bundleId = content.bundle_id;
 
   const serverDir = path.join(
     storageDir,
     new URL(server).host.replace(/[^a-z0-9-]/g, "_"),
   );
-  const dir = path.join(serverDir, `${content.guid}__${content.bundle_id}`);
+  const dir = path.join(serverDir, `${content.guid}__${bundleId}`);
   const dirExists = () =>
     fs.access(dir).then(
       () => true,
@@ -128,27 +129,39 @@ export async function prepareConnectContentFolder(
     return dir;
   }
 
-  await fs.mkdir(serverDir, { recursive: true });
-  const stagingDir = await fs.mkdtemp(path.join(serverDir, ".staging-"));
-  try {
-    const bundle = await api.downloadBundle(
-      ContentID(content.guid),
-      BundleID(content.bundle_id),
-    );
-    const files = await extractBundle(bundle, stagingDir);
-    await ensureDeploymentRecord(stagingDir, content, credential, files);
-    await fs.rename(stagingDir, dir);
-  } catch (error) {
-    await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => {});
-    // A concurrent open of the same content finished first: reuse its folder.
-    if (await dirExists()) {
-      logger.info(`Reusing existing Connect content folder ${dir}`);
+  // Downloading and extracting can take a while, and nothing else is visible
+  // until the folder opens.
+  return window.withProgress(
+    {
+      location: ProgressLocation.Notification,
+      title: "Opening Connect content…",
+    },
+    async () => {
+      await fs.mkdir(serverDir, { recursive: true });
+      const stagingDir = await fs.mkdtemp(path.join(serverDir, ".staging-"));
+      try {
+        const bundle = await api.downloadBundle(
+          ContentID(content.guid),
+          BundleID(bundleId),
+        );
+        const files = await extractBundle(bundle, stagingDir);
+        await ensureDeploymentRecord(stagingDir, content, credential, files);
+        await fs.rename(stagingDir, dir);
+      } catch (error) {
+        await fs
+          .rm(stagingDir, { recursive: true, force: true })
+          .catch(() => {});
+        // A concurrent open of the same content finished first: reuse its folder.
+        if (await dirExists()) {
+          logger.info(`Reusing existing Connect content folder ${dir}`);
+          return dir;
+        }
+        throw error;
+      }
+      logger.info(`Prepared Connect content folder ${dir}`);
       return dir;
-    }
-    throw error;
-  }
-  logger.info(`Prepared Connect content folder ${dir}`);
-  return dir;
+    },
+  );
 }
 
 // Leave the freshly extracted project with exactly one deployment record, the

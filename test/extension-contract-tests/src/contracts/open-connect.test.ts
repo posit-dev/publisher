@@ -29,8 +29,13 @@ vi.mock("src/connect_content_folder", () => ({
   ),
 }));
 
-const { promptOpenConnectContent, handleConnectUri } =
-  await import("src/open_connect");
+const {
+  promptOpenConnectContent,
+  handleConnectUri,
+  openConnectContentWorkspace,
+} = await import("src/open_connect");
+const { prepareConnectContentFolder } =
+  await import("src/connect_content_folder");
 
 const storageDir = "/storage";
 const stateReady = Promise.resolve({} as PublisherState);
@@ -98,6 +103,51 @@ describe("open-connect contract", () => {
 
       await promptOpenConnectContent(storageDir, stateReady);
 
+      expect(commands.executeCommand).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("openConnectContentWorkspace", () => {
+    const openWithFolder = async (uri: object) => {
+      const origFolders = workspace.workspaceFolders;
+      workspace.workspaceFolders = [{ index: 0, name: "x", uri }] as any;
+      try {
+        await openConnectContentWorkspace(storageDir, stateReady);
+      } finally {
+        workspace.workspaceFolders = origFolders;
+      }
+    };
+
+    it.each([
+      ["https@connect.example.com", "https://connect.example.com"],
+      ["http@localhost:3939", "http://localhost:3939"],
+    ])(
+      "opens the local folder for a connect-content://%s workspace folder",
+      async (authority, server) => {
+        await openWithFolder({
+          scheme: "connect-content",
+          authority,
+          path: "/test-guid",
+        });
+
+        expect(prepareConnectContentFolder).toHaveBeenCalledWith(
+          storageDir,
+          stateReady,
+          server,
+          "test-guid",
+        );
+        expect(commands.executeCommand).toHaveBeenCalledWith(
+          "vscode.openFolder",
+          expect.objectContaining({ scheme: "file" }),
+          { forceReuseWindow: true, forceNewWindow: false },
+        );
+      },
+    );
+
+    it("does nothing for a regular file workspace folder", async () => {
+      await openWithFolder({ scheme: "file", authority: "", path: "/work" });
+
+      expect(prepareConnectContentFolder).not.toHaveBeenCalled();
       expect(commands.executeCommand).not.toHaveBeenCalled();
     });
   });

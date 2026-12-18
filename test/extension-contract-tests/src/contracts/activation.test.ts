@@ -92,6 +92,19 @@ describe("activation contract", () => {
     });
   });
 
+  describe("connect-content workspace", () => {
+    it("lets open_connect replace a connect-content workspace folder on activation", async () => {
+      const { openConnectContentWorkspace } = await import("src/open_connect");
+      const context = createMockContext();
+      activate(context);
+
+      expect(openConnectContentWorkspace).toHaveBeenCalledWith(
+        "/storage",
+        expect.any(Promise),
+      );
+    });
+  });
+
   describe("command registration (when trusted)", () => {
     it("registers commands for core extension operations", async () => {
       const context = createMockContext();

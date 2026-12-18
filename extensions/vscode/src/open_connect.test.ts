@@ -29,19 +29,25 @@ vi.mock("vscode", () => ({
     from: (c: object) => c,
   },
   commands: { executeCommand: vi.fn() },
-  window: { showErrorMessage: vi.fn(), showInputBox: vi.fn() },
+  window: {
+    showErrorMessage: vi.fn(),
+    showInputBox: vi.fn(),
+    withProgress: vi.fn((_options, task) => task()),
+  },
+  ProgressLocation: { Notification: 15 },
   workspace: {
     getConfiguration: () => ({ get: () => true }),
     isTrusted: true,
+    workspaceFolders: undefined as unknown,
   },
   extensions: { getExtension: vi.fn() },
 }));
 
-import { commands, window, workspace } from "vscode";
+import { ProgressLocation, commands, window, workspace } from "vscode";
 import { Commands } from "./constants";
 import { isConfigurationError } from "./api/types/configurations";
 import { manifestFromConfig } from "./bundler/manifestFromConfig";
-import { handleConnectUri } from "./open_connect";
+import { handleConnectUri, openConnectContentWorkspace } from "./open_connect";
 import { PublisherState } from "./state";
 import { loadAllConfigurations } from "./toml";
 
@@ -181,16 +187,22 @@ describe("handleConnectUri", () => {
       { fsPath: dir },
       { forceReuseWindow: true, forceNewWindow: false },
     );
+    expect(window.withProgress).toHaveBeenCalledWith(
+      { location: ProgressLocation.Notification, title: expect.any(String) },
+      expect.any(Function),
+    );
   });
 
   test("reopening an existing folder keeps local edits and does not download", async () => {
     await open();
+    vi.mocked(window.withProgress).mockClear();
     fs.writeFileSync(path.join(folder(), "app.py"), "edited");
     mockDownloadBundle.mockClear();
 
     await open();
 
     expect(mockDownloadBundle).not.toHaveBeenCalled();
+    expect(window.withProgress).not.toHaveBeenCalled();
     expect(fs.readFileSync(path.join(folder(), "app.py"), "utf-8")).toBe(
       "edited",
     );
@@ -644,5 +656,81 @@ describe("handleConnectUri", () => {
       { forceReuseWindow: true, forceNewWindow: false },
     );
     expect(window.showErrorMessage).not.toHaveBeenCalled();
+    // The progress notification must not overlap the credential prompt.
+    expect(
+      vi.mocked(commands.executeCommand).mock.invocationCallOrder[0],
+    ).toBeLessThan(vi.mocked(window.withProgress).mock.invocationCallOrder[0]!);
+  });
+});
+
+describe("openConnectContentWorkspace", () => {
+  let storageDir: string;
+  const openWorkspace = (folderUri?: object) => {
+    (workspace as { workspaceFolders: unknown }).workspaceFolders = folderUri
+      ? [{ uri: folderUri }]
+      : [];
+    const state = {
+      credentials: [
+        { url: "http://localhost:3939", name: "local", serverType: "connect" },
+        { url: SERVER, name: "cred", serverType: "connect" },
+      ],
+      credentialsService: {},
+      refreshCredentials: vi.fn(),
+    } as unknown as PublisherState;
+    return openConnectContentWorkspace(storageDir, Promise.resolve(state));
+  };
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    storageDir = fs.mkdtempSync(path.join(os.tmpdir(), "open connect test "));
+    mockContentDetails.mockResolvedValue({
+      data: { guid: GUID, bundle_id: "7", title: "My App", name: "my-app" },
+    });
+    mockDownloadBundle.mockResolvedValue(
+      await makeBundle({ "manifest.json": MANIFEST, "app.py": "print(1)" }),
+    );
+  });
+
+  afterEach(() => {
+    fs.rmSync(storageDir, { recursive: true, force: true });
+  });
+
+  test.each([
+    ["https", "connect.example.com", "connect_example_com"],
+    ["http", "localhost:3939", "localhost_3939"],
+  ])(
+    "a connect-content:// %s workspace folder is replaced by the content's local folder",
+    async (protocol, host, serverDir) => {
+      await openWorkspace({
+        scheme: "connect-content",
+        authority: `${protocol}@${host}`,
+        path: `/${GUID}`,
+      });
+
+      expect(mockContentDetails).toHaveBeenCalledWith(GUID);
+      expect(commands.executeCommand).toHaveBeenCalledWith(
+        "vscode.openFolder",
+        { fsPath: path.join(storageDir, serverDir, `${GUID}__7`) },
+        { forceReuseWindow: true, forceNewWindow: false },
+      );
+      expect(window.showErrorMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  test("a regular file workspace does nothing", async () => {
+    await openWorkspace({
+      scheme: "file",
+      authority: "",
+      path: "/home/me/project",
+    });
+
+    expect(mockContentDetails).not.toHaveBeenCalled();
+    expect(commands.executeCommand).not.toHaveBeenCalled();
+  });
+
+  test("an empty window does nothing", async () => {
+    await openWorkspace();
+
+    expect(commands.executeCommand).not.toHaveBeenCalled();
   });
 });

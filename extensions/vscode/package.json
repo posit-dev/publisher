@@ -30,7 +30,8 @@
   ],
   "activationEvents": [
     "workspaceContains:/",
-    "onUri:posit.publisher"
+    "onUri:posit.publisher",
+    "onFileSystem:connect-content"
   ],
   "main": "./dist/extension.js",
   "vsce": {
