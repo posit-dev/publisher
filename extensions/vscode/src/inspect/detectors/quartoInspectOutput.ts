@@ -41,6 +41,7 @@ export interface QuartoInspectData {
   dir?: string;
   project?: {
     dir?: string;
+    engines?: string[];
     config?: QuartoProjectConfig;
     files?: QuartoFilesData;
   };
@@ -94,8 +95,19 @@ export class QuartoInspectOutput {
     return this.data.quarto?.version ?? "";
   }
 
+  /**
+   * Engines needed to render the content. When a file inside a Quarto project
+   * is inspected, the top-level `engines` covers only that file, but the
+   * whole project is bundled and rendered, so include `project.engines` too.
+   */
   get engines(): string[] {
-    return this.data.engines ?? [];
+    const engines = [...(this.data.engines ?? [])];
+    for (const engine of this.data.project?.engines ?? []) {
+      if (!engines.includes(engine)) {
+        engines.push(engine);
+      }
+    }
+    return engines;
   }
 
   get htmlMetadata(): QuartoMetadata {

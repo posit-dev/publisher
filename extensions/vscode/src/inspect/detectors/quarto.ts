@@ -211,27 +211,26 @@ export class QuartoDetector implements ContentTypeDetector {
       cfg.type = ContentType.QUARTO_SHINY;
     }
 
-    // Detect language needs
-    let needR = false;
-    let needPython = false;
-
-    const isDir = inspectPath === baseDir;
-    if (!isDir) {
-      if (inspectPath.endsWith(".ipynb")) {
-        needPython = true;
-      } else {
-        try {
-          const content = await fs.readFile(inspectPath, "utf-8");
-          const langs = detectMarkdownLanguagesInContent(content);
-          needR = langs.needsR;
-          needPython = langs.needsPython;
-        } catch (err: unknown) {
-          logger.debug(
-            `[quarto] could not read file for language detection: ${inspectPath}: ${err}`,
-          );
-        }
-      }
+    // Detect language needs from code chunks, in case `quarto inspect`
+    // under-reports engines (e.g. knitr isn't installed where quarto looks).
+    // Scan every input that gets rendered: for a file in a Quarto project,
+    // that's the whole project, not just the selected file.
+    const scanPaths = new Set<string>();
+    if (inspectPath !== baseDir) {
+      scanPaths.add(path.resolve(inspectPath));
     }
+    for (const inputFile of inspectOutput.inputFiles()) {
+      scanPaths.add(path.resolve(baseDir, inputFile));
+    }
+    const notebooks = [...scanPaths].filter((p) =>
+      p.toLowerCase().endsWith(".ipynb"),
+    );
+    const documents = [...scanPaths].filter(
+      (p) => !p.toLowerCase().endsWith(".ipynb"),
+    );
+    const langs = await this.detectLanguagesInFiles(documents);
+    const needR = langs.needsR;
+    const needPython = langs.needsPython || notebooks.length > 0;
 
     const engines = [...inspectOutput.engines];
     if (needPython || this.needsPython(inspectOutput)) {

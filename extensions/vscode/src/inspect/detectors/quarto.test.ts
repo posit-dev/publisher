@@ -683,6 +683,112 @@ describe("QuartoDetector", () => {
     );
   });
 
+  describe("page of a Quarto project as entrypoint (#3190)", () => {
+    const projectDir = path.join(path.sep, "quarto site");
+    const indexPath = path.join(projectDir, "index.qmd");
+    const rPagePath = path.join(projectDir, "rstuff.qmd");
+
+    // Mirrors `quarto inspect index.qmd` for a file inside a website project:
+    // top-level `engines` covers only that file, `project` covers the site.
+    function pageInspectOutput(projectEngines: string[]): string {
+      return JSON.stringify({
+        quarto: { version: "1.8.25" },
+        engines: ["markdown"],
+        formats: { html: { metadata: { title: "Home" }, pandoc: {} } },
+        resources: [],
+        fileInformation: { [indexPath]: { metadata: {} } },
+        project: {
+          dir: projectDir,
+          engines: projectEngines,
+          config: {
+            project: { type: "website", "output-dir": "_site" },
+            website: { title: "Quarto Needs R" },
+          },
+          files: {
+            input: [indexPath, rPagePath],
+            resources: [],
+            config: [path.join(projectDir, "_quarto.yml")],
+            configResources: [],
+          },
+        },
+      });
+    }
+
+    function mockPages(rPageContent: string) {
+      mockReadFile.mockImplementation((filePath: string) =>
+        Promise.resolve(
+          path.basename(filePath) === "rstuff.qmd"
+            ? rPageContent
+            : "Check out the [R page](rstuff.qmd).\n",
+        ),
+      );
+    }
+
+    beforeEach(() => {
+      setupGlobDir(["index.qmd", "rstuff.qmd", "_quarto.yml"]);
+      mockAccess.mockImplementation((filePath: string) =>
+        path.basename(filePath) === "_quarto.yml"
+          ? Promise.resolve()
+          : Promise.reject(new Error("ENOENT")),
+      );
+    });
+
+    test("needs R when another page uses knitr", async () => {
+      mockPages("---\nengine: knitr\n---\n\n```{r}\nsummary(mtcars)\n```\n");
+      mockExecFile.mockResolvedValue({
+        stdout: pageInspectOutput(["markdown", "knitr"]),
+      });
+
+      const configs = await detector.inferType(projectDir, "index.qmd");
+      expect(configs).toHaveLength(1);
+      expect(configs[0]?.entrypoint).toBe("index.qmd");
+      expect(configs[0]?.r).toEqual({});
+      expect(configs[0]?.python).toBeUndefined();
+      expect(configs[0]?.quarto?.engines).toEqual(["knitr", "markdown"]);
+      expect(configs[0]?.files).toEqual(
+        expect.arrayContaining(["/index.qmd", "/rstuff.qmd", "/_quarto.yml"]),
+      );
+    });
+
+    test("scans every page for code chunks when quarto under-reports engines", async () => {
+      mockPages("```{python}\nimport pandas\n```\n");
+      mockExecFile.mockResolvedValue({
+        stdout: pageInspectOutput(["markdown"]),
+      });
+
+      const configs = await detector.inferType(projectDir, "index.qmd");
+      expect(configs[0]?.python).toEqual({});
+      expect(configs[0]?.r).toBeUndefined();
+      expect(configs[0]?.quarto?.engines).toEqual(["jupyter", "markdown"]);
+    });
+
+    test("_quarto.yml entrypoint scans every page for code chunks", async () => {
+      mockPages("```{r}\nsummary(mtcars)\n```\n");
+      mockExecFile.mockResolvedValue({
+        stdout: makeInspectOutput({
+          engines: ["markdown"],
+          files: { input: [indexPath, rPagePath], configResources: [] },
+        }),
+      });
+
+      const configs = await detector.inferType(projectDir, "_quarto.yml");
+      expect(configs[0]?.r).toEqual({});
+      expect(configs[0]?.quarto?.engines).toEqual(["knitr", "markdown"]);
+    });
+
+    test("markdown-only project needs neither R nor Python", async () => {
+      mockPages("Just prose.\n");
+      mockExecFile.mockResolvedValue({
+        stdout: pageInspectOutput(["markdown"]),
+      });
+
+      const configs = await detector.inferType(projectDir, "index.qmd");
+      expect(configs[0]?.r).toBeUndefined();
+      expect(configs[0]?.python).toBeUndefined();
+      expect(configs[0]?.quarto?.engines).toEqual(["markdown"]);
+    });
+  });
+
   test("entrypoint filter works", async () => {
     setupGlobDir(["a.qmd", "b.qmd"]);
     mockAccess.mockRejectedValue(new Error("ENOENT"));

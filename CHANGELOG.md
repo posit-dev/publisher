@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Opening Connect content from a `vscode://posit.publisher/connect` link or the "Open Connect Content" command downloads the content into a local folder and opens it as a regular project. You can edit the files and deploy the changes back to the same content from the Publisher sidebar. (#4526)
 
+### Fixed
+
+- Choosing a page of a Quarto project as the entrypoint, such as a website's `index.qmd`, configures the whole project. Connect renders every page of the project, so Publisher adds the `[r]` or `[python]` section and Quarto engines that any page needs, not just the page you picked. A website whose R code is only on other pages deploys without having to pick `_quarto.yml` as the entrypoint. (#3190)
+
 ## [2.14.0]
 
 ### Added
