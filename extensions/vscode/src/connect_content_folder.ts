@@ -359,8 +359,9 @@ async function configFromManifest(
 
 // Entries that are not files or directories are skipped, and `.`/`..`
 // segments are dropped so nothing is written outside the target directory.
-// A top-level `.vscode` folder is skipped too: folders share a parent that the
-// user may trust once, and bundled tasks or settings would then run unprompted.
+// A top-level `.vscode` folder (any casing, as on case-insensitive file
+// systems) is skipped too: folders share a parent that the user may trust
+// once, and bundled tasks or settings would then run unprompted.
 // Returns the project files written, relative to targetDir: not the manifest
 // or `.posit` folder, which Publisher regenerates. The manifest's own file
 // list is not used, since manifests from other tools may not have one.
@@ -378,7 +379,7 @@ async function extractBundle(
     const target = path.join(targetDir, ...parts);
     if (
       parts.length === 0 ||
-      parts[0] === ".vscode" ||
+      parts[0]?.toLowerCase() === ".vscode" ||
       (header.type !== "file" && header.type !== "directory")
     ) {
       stream.resume();

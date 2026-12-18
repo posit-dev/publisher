@@ -561,25 +561,28 @@ describe("handleConnectUri", () => {
     expect(fs.existsSync(path.join(folder(), "sub", "back.txt"))).toBe(true);
   });
 
-  test("a bundled .vscode folder is not extracted nor listed in the config", async () => {
-    mockDownloadBundle.mockResolvedValue(
-      await makeBundle({
-        "manifest.json": MANIFEST,
-        "app.py": "print(1)",
-        ".vscode/tasks.json": "{}",
-      }),
-    );
+  test.each([".vscode", ".VSCode"])(
+    "a bundled %s folder is not extracted nor listed in the config",
+    async (dir) => {
+      mockDownloadBundle.mockResolvedValue(
+        await makeBundle({
+          "manifest.json": MANIFEST,
+          "app.py": "print(1)",
+          [`${dir}/tasks.json`]: "{}",
+        }),
+      );
 
-    await open();
+      await open();
 
-    expect(fs.existsSync(path.join(folder(), ".vscode"))).toBe(false);
-    const [config] = await loadAllConfigurations(".", folder());
-    if (!config || isConfigurationError(config)) {
-      throw new Error("expected a valid generated configuration");
-    }
-    expect(config.configuration.files).toContain("/app.py");
-    expect(config.configuration.files).not.toContain("/.vscode/tasks.json");
-  });
+      expect(fs.existsSync(path.join(folder(), dir))).toBe(false);
+      const [config] = await loadAllConfigurations(".", folder());
+      if (!config || isConfigurationError(config)) {
+        throw new Error("expected a valid generated configuration");
+      }
+      expect(config.configuration.files).toContain("/app.py");
+      expect(config.configuration.files).not.toContain(`/${dir}/tasks.json`);
+    },
+  );
 
   test.skipIf(process.platform === "win32")(
     "bundled files keep their executable bit",
