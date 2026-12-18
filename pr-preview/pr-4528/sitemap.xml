@@ -1,31 +1,31 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://posit-dev.github.io/publisher/changelog.html</loc>
-    <lastmod>2026-12-17T14:30:37.160Z</lastmod>
-  </url>
-  <url>
-    <loc>https://posit-dev.github.io/publisher/configuration.html</loc>
-    <lastmod>2026-12-17T14:30:27.302Z</lastmod>
+    <loc>https://posit-dev.github.io/publisher/collaboration.html</loc>
+    <lastmod>2026-12-18T00:59:49.968Z</lastmod>
   </url>
   <url>
     <loc>https://posit-dev.github.io/publisher/authentication.html</loc>
-    <lastmod>2026-12-17T14:30:27.302Z</lastmod>
-  </url>
-  <url>
-    <loc>https://posit-dev.github.io/publisher/collaboration.html</loc>
-    <lastmod>2026-12-17T14:30:27.302Z</lastmod>
-  </url>
-  <url>
-    <loc>https://posit-dev.github.io/publisher/vscode.html</loc>
-    <lastmod>2026-12-17T14:30:27.302Z</lastmod>
-  </url>
-  <url>
-    <loc>https://posit-dev.github.io/publisher/troubleshooting.html</loc>
-    <lastmod>2026-12-17T14:30:27.302Z</lastmod>
+    <lastmod>2026-12-18T00:59:49.968Z</lastmod>
   </url>
   <url>
     <loc>https://posit-dev.github.io/publisher/index.html</loc>
-    <lastmod>2026-12-17T14:30:27.302Z</lastmod>
+    <lastmod>2026-12-18T00:59:49.968Z</lastmod>
+  </url>
+  <url>
+    <loc>https://posit-dev.github.io/publisher/configuration.html</loc>
+    <lastmod>2026-12-18T00:59:49.968Z</lastmod>
+  </url>
+  <url>
+    <loc>https://posit-dev.github.io/publisher/changelog.html</loc>
+    <lastmod>2026-12-18T01:00:00.137Z</lastmod>
+  </url>
+  <url>
+    <loc>https://posit-dev.github.io/publisher/vscode.html</loc>
+    <lastmod>2026-12-18T00:59:49.968Z</lastmod>
+  </url>
+  <url>
+    <loc>https://posit-dev.github.io/publisher/troubleshooting.html</loc>
+    <lastmod>2026-12-18T00:59:49.968Z</lastmod>
   </url>
 </urlset>

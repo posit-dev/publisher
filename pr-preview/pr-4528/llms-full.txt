@@ -315,7 +315,7 @@ entrypoint = "app:api"
 
 Without an object, Connect uses the first of `app`, `application` or `demo` that the module defines, or else calls a `create_app()` or `make_app()` function. Streamlit, Bokeh, Panel and Voilà apps take a file path, such as `dashboards/app.py`. R Shiny and Plumber apps must be at the top of the project directory.
 
-When you create a deployment for a Python app in a subfolder, Publisher asks which folder to deploy from and fills in the entrypoint and `files` to match.
+When you create a deployment for a Python app in a subfolder, Publisher picks the folder to deploy from by reading the app's imports: an app inside a package is deployed from the folder that holds the package. It asks only when more than one folder would work and a parent folder holds a dependency file, such as `requirements.txt`, that the app's own folder lacks. It fills in the entrypoint and `files` to match.
 
 #### title
 
