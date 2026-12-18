@@ -1,5 +1,6 @@
 // Copyright (C) 2026 by Posit Software, PBC.
 
+import * as path from "path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { findLinkedResources } from "./resourceFinder";
 
@@ -37,7 +38,8 @@ function setupFiles(existingPaths: Record<string, "file" | "directory">) {
   mockStat.mockImplementation((filePath: string) => {
     const normalized = normalizePath(filePath);
     for (const [p, type] of Object.entries(existingPaths)) {
-      if (normalized === p || normalized.endsWith(p)) {
+      const key = normalizePath(p);
+      if (normalized === key || normalized.endsWith(key)) {
         return Promise.resolve({
           isFile: () => type === "file",
           isDirectory: () => type === "directory",
@@ -53,7 +55,8 @@ function setupFileContents(contents: Record<string, string>) {
   mockReadFile.mockImplementation((filePath: string) => {
     const normalized = normalizePath(filePath);
     for (const [p, content] of Object.entries(contents)) {
-      if (normalized === p || normalized.endsWith(p)) {
+      const key = normalizePath(p);
+      if (normalized === key || normalized.endsWith(key)) {
         return Promise.resolve(content);
       }
     }
@@ -675,107 +678,155 @@ describe("findLinkedResources", () => {
   // ---- Quarto includes ----
 
   describe("Quarto include shortcodes", () => {
+    const projectDir = path.join(path.sep, "project");
+    const inProject = (...parts: string[]) => path.join(projectDir, ...parts);
+
     test("includes the target of an include shortcode", async () => {
       setupFileContents({
-        "/project/page.qmd": "Intro\n\n{{< include _part.qmd >}}\n",
-        "/project/_part.qmd": "Shared text.\n",
+        [inProject("page.qmd")]: "Intro\n\n{{< include _part.qmd >}}\n",
+        [inProject("_part.qmd")]: "Shared text.\n",
       });
       setupFiles({
-        "/project/page.qmd": "file",
-        "/project/_part.qmd": "file",
+        [inProject("page.qmd")]: "file",
+        [inProject("_part.qmd")]: "file",
       });
 
-      const result = await findLinkedResources("/project", ["/page.qmd"]);
+      const result = await findLinkedResources(projectDir, ["/page.qmd"]);
       expect(result).toEqual(["/_part.qmd"]);
     });
 
     test("handles quoted targets with spaces", async () => {
       setupFileContents({
-        "/project/page.qmd":
+        [inProject("page.qmd")]:
           "{{< include \"parts/_my part.qmd\" >}}\n{{< include 'parts/_other.md' >}}\n",
-        "/project/parts/_my part.qmd": "A\n",
-        "/project/parts/_other.md": "B\n",
+        [inProject("parts", "_my part.qmd")]: "A\n",
+        [inProject("parts", "_other.md")]: "B\n",
       });
       setupFiles({
-        "/project/page.qmd": "file",
-        "/project/parts/_my part.qmd": "file",
-        "/project/parts/_other.md": "file",
+        [inProject("page.qmd")]: "file",
+        [inProject("parts", "_my part.qmd")]: "file",
+        [inProject("parts", "_other.md")]: "file",
       });
 
-      const result = await findLinkedResources("/project", ["/page.qmd"]);
+      const result = await findLinkedResources(projectDir, ["/page.qmd"]);
       expect(result).toContain("/parts/_my part.qmd");
       expect(result).toContain("/parts/_other.md");
     });
 
-    test("scans included files for their own includes, images, and data", async () => {
+    test("resolves references in an included file against the including page", async () => {
+      // Quarto pastes the included file into the page, so its includes,
+      // images, and code chunks resolve from the page's directory
       setupFileContents({
-        "/project/page.qmd": "{{< include parts/_a.qmd >}}\n",
-        "/project/parts/_a.qmd":
-          '{{< include _b.qmd >}}\n\n![](fig.png)\n\n```{r}\nread.csv("data.csv")\n```\n',
-        "/project/parts/_b.qmd": "Leaf.\n",
+        [inProject("page.qmd")]: "{{< include parts/_a.qmd >}}\n",
+        [inProject("parts", "_a.qmd")]:
+          '{{< include parts/_b.qmd >}}\n\n![](fig.png)\n\n```{r}\nread.csv("data.csv")\n```\n',
+        [inProject("parts", "_b.qmd")]: "Leaf.\n",
       });
       setupFiles({
-        "/project/page.qmd": "file",
-        "/project/parts/_a.qmd": "file",
-        "/project/parts/_b.qmd": "file",
-        "/project/parts/fig.png": "file",
-        "/project/parts/data.csv": "file",
+        [inProject("page.qmd")]: "file",
+        [inProject("parts", "_a.qmd")]: "file",
+        [inProject("parts", "_b.qmd")]: "file",
+        [inProject("fig.png")]: "file",
+        [inProject("data.csv")]: "file",
+        [inProject("parts", "fig.png")]: "file",
+        [inProject("parts", "data.csv")]: "file",
       });
 
-      const result = await findLinkedResources("/project", ["/page.qmd"]);
+      const result = await findLinkedResources(projectDir, ["/page.qmd"]);
       expect(result.sort()).toEqual([
+        "/data.csv",
+        "/fig.png",
         "/parts/_a.qmd",
         "/parts/_b.qmd",
-        "/parts/data.csv",
-        "/parts/fig.png",
       ]);
+    });
+
+    test("resolves a shared include separately for each including page", async () => {
+      setupFileContents({
+        [inProject("a", "page.qmd")]: "{{< include /_shared.qmd >}}\n",
+        [inProject("b", "page.qmd")]: "{{< include /_shared.qmd >}}\n",
+        [inProject("_shared.qmd")]: "![](logo.png)\n",
+      });
+      setupFiles({
+        [inProject("a", "page.qmd")]: "file",
+        [inProject("b", "page.qmd")]: "file",
+        [inProject("_shared.qmd")]: "file",
+        [inProject("a", "logo.png")]: "file",
+        [inProject("b", "logo.png")]: "file",
+      });
+
+      const result = await findLinkedResources(projectDir, [
+        "/a/page.qmd",
+        "/b/page.qmd",
+      ]);
+      expect(result.sort()).toEqual([
+        "/_shared.qmd",
+        "/a/logo.png",
+        "/b/logo.png",
+      ]);
+    });
+
+    test("scans code chunks in an included .md file when the page is .qmd", async () => {
+      setupFileContents({
+        [inProject("page.qmd")]: "{{< include _part.md >}}\n",
+        [inProject("_part.md")]: '```{r}\nread.csv("data.csv")\n```\n',
+      });
+      setupFiles({
+        [inProject("page.qmd")]: "file",
+        [inProject("_part.md")]: "file",
+        [inProject("data.csv")]: "file",
+      });
+
+      const result = await findLinkedResources(projectDir, ["/page.qmd"]);
+      expect(result.sort()).toEqual(["/_part.md", "/data.csv"]);
     });
 
     test("resolves leading-/ include targets from the project root", async () => {
       setupFileContents({
-        "/project/posts/page.qmd": "{{< include /_shared.qmd >}}\n",
-        "/project/_shared.qmd": "Shared.\n",
+        [inProject("posts", "page.qmd")]: "{{< include /_shared.qmd >}}\n",
+        [inProject("_shared.qmd")]: "Shared.\n",
       });
       setupFiles({
-        "/project/posts/page.qmd": "file",
-        "/project/_shared.qmd": "file",
+        [inProject("posts", "page.qmd")]: "file",
+        [inProject("_shared.qmd")]: "file",
       });
 
-      const result = await findLinkedResources("/project", ["/posts/page.qmd"]);
+      const result = await findLinkedResources(projectDir, ["/posts/page.qmd"]);
       expect(result).toEqual(["/_shared.qmd"]);
     });
 
     test("survives files that include each other", async () => {
       setupFileContents({
-        "/project/page.qmd": "{{< include _a.qmd >}}\n",
-        "/project/_a.qmd": "{{< include _b.qmd >}}\n",
-        "/project/_b.qmd": "{{< include _a.qmd >}}\n",
+        [inProject("page.qmd")]: "{{< include _a.qmd >}}\n",
+        [inProject("_a.qmd")]: "{{< include _b.qmd >}}\n",
+        [inProject("_b.qmd")]: "{{< include _a.qmd >}}\n",
       });
       setupFiles({
-        "/project/page.qmd": "file",
-        "/project/_a.qmd": "file",
-        "/project/_b.qmd": "file",
+        [inProject("page.qmd")]: "file",
+        [inProject("_a.qmd")]: "file",
+        [inProject("_b.qmd")]: "file",
       });
 
-      const result = await findLinkedResources("/project", ["/page.qmd"]);
+      const result = await findLinkedResources(projectDir, ["/page.qmd"]);
       expect(result.sort()).toEqual(["/_a.qmd", "/_b.qmd"]);
     });
 
     test("checks each include on a line once, even when an earlier one has includes of its own", async () => {
       setupFileContents({
-        "/project/page.qmd": "{{< include _a.qmd >}} {{< include _c.qmd >}}\n",
-        "/project/_a.qmd": "{{< include _b.qmd >}}\n",
-        "/project/_b.qmd": "Leaf.\n",
-        "/project/_c.qmd": "Leaf.\n",
+        [inProject("page.qmd")]:
+          "{{< include _a.qmd >}} {{< include _c.qmd >}}\n",
+        [inProject("_a.qmd")]: "{{< include _b.qmd >}}\n",
+        [inProject("_b.qmd")]: "Leaf.\n",
+        [inProject("_c.qmd")]: "Leaf.\n",
       });
       setupFiles({
-        "/project/page.qmd": "file",
-        "/project/_a.qmd": "file",
-        "/project/_b.qmd": "file",
-        "/project/_c.qmd": "file",
+        [inProject("page.qmd")]: "file",
+        [inProject("_a.qmd")]: "file",
+        [inProject("_b.qmd")]: "file",
+        [inProject("_c.qmd")]: "file",
       });
 
-      const result = await findLinkedResources("/project", ["/page.qmd"]);
+      const result = await findLinkedResources(projectDir, ["/page.qmd"]);
       expect(result.sort()).toEqual(["/_a.qmd", "/_b.qmd", "/_c.qmd"]);
       const statted = mockStat.mock.calls.map((args) =>
         normalizePath(String(args[0])),
