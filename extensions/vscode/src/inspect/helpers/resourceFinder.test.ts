@@ -760,6 +760,29 @@ describe("findLinkedResources", () => {
       const result = await findLinkedResources("/project", ["/page.qmd"]);
       expect(result.sort()).toEqual(["/_a.qmd", "/_b.qmd"]);
     });
+
+    test("checks each include on a line once, even when an earlier one has includes of its own", async () => {
+      setupFileContents({
+        "/project/page.qmd": "{{< include _a.qmd >}} {{< include _c.qmd >}}\n",
+        "/project/_a.qmd": "{{< include _b.qmd >}}\n",
+        "/project/_b.qmd": "Leaf.\n",
+        "/project/_c.qmd": "Leaf.\n",
+      });
+      setupFiles({
+        "/project/page.qmd": "file",
+        "/project/_a.qmd": "file",
+        "/project/_b.qmd": "file",
+        "/project/_c.qmd": "file",
+      });
+
+      const result = await findLinkedResources("/project", ["/page.qmd"]);
+      expect(result.sort()).toEqual(["/_a.qmd", "/_b.qmd", "/_c.qmd"]);
+      const statted = mockStat.mock.calls.map((args) =>
+        normalizePath(String(args[0])),
+      );
+      expect(statted.filter((p) => p.endsWith("/_a.qmd"))).toHaveLength(1);
+      expect(statted.filter((p) => p.endsWith("/_c.qmd"))).toHaveLength(1);
+    });
   });
 
   // ---- Non-existent paths ----

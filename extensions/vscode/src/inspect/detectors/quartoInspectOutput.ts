@@ -160,11 +160,13 @@ export class QuartoInspectOutput {
   /**
    * Files matched by `resources:` globs, which Quarto copies into the output
    * as-is. Covers both the project config and the inspected document.
+   * Project files are under `project.files` when a file is inspected and
+   * under top-level `files` when the project directory is; only one is set.
    */
   resources(): string[] {
     return [
-      ...(this.data.files?.resources ??
-        this.data.project?.files?.resources ??
+      ...(this.data.project?.files?.resources ??
+        this.data.files?.resources ??
         []),
       ...(this.data.resources ?? []),
     ];
