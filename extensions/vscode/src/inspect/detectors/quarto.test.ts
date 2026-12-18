@@ -656,7 +656,7 @@ describe("QuartoDetector", () => {
   });
 
   // One real Quarto website: the files on disk, and what `quarto inspect`
-  // 1.11 prints for the project directory and for each page, trimmed to the
+  // prints for the project directory and for each page, trimmed to the
   // fields the detector reads. To check or refresh these fixtures, write
   // `sources` to a directory, run `quarto inspect` on it and on each page,
   // and `quarto render` it.
