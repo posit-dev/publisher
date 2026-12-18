@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Choosing a page of a Quarto project as the entrypoint, such as a website's `index.qmd`, configures the whole project. Connect renders every page of the project, so Publisher adds the `[r]` or `[python]` section and Quarto engines that any page needs, not just the page you picked. A website whose R code is only on other pages deploys without having to pick `_quarto.yml` as the entrypoint. (#3190)
+
 ## [2.14.0]
 
 ### Added
