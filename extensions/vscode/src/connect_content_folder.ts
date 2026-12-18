@@ -90,6 +90,7 @@ export async function prepareConnectContentFolder(
   if (!credential) {
     throw new Error(`No valid credentials available for ${server}`);
   }
+  logger.info(`Using credential ${credential.name} (${credential.url})`);
 
   const api = new ConnectAPI(
     await connectAPIOptionsFromCredential(
@@ -290,6 +291,8 @@ async function configFromManifest(
 
 // Entries that are not files or directories are skipped, and `.`/`..`
 // segments are dropped so nothing is written outside the target directory.
+// A top-level `.vscode` folder is skipped too: folders share a parent that the
+// user may trust once, and bundled tasks or settings would then run unprompted.
 // Returns the project files written, relative to targetDir: not the manifest
 // or `.posit` folder, which Publisher regenerates. The manifest's own file
 // list is not used, since manifests from other tools may not have one.
@@ -307,6 +310,7 @@ async function extractBundle(
     const target = path.join(targetDir, ...parts);
     if (
       parts.length === 0 ||
+      parts[0] === ".vscode" ||
       (header.type !== "file" && header.type !== "directory")
     ) {
       stream.resume();
@@ -319,7 +323,14 @@ async function extractBundle(
         files.push(parts.join("/"));
       }
       fs.mkdir(path.dirname(target), { recursive: true })
-        .then(() => pipeline(stream, createWriteStream(target)))
+        .then(() =>
+          pipeline(
+            stream,
+            createWriteStream(target, {
+              mode: (header.mode ?? 0o666) & 0o777,
+            }),
+          ),
+        )
         .then(() => next(), next);
     }
   });

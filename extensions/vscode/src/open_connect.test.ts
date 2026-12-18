@@ -60,12 +60,16 @@ const recordToml = (server: string, id?: string) =>
   `"$schema" = "https://cdn.posit.co/publisher/schemas/posit-publishing-record-schema-v3.json"\nserver_url = "${server}"\n${id ? `id = "${id}"\n` : ""}configuration_name = "mine"\n`;
 
 async function makeBundle(
-  files: Record<string, string>,
+  files: Record<string, string | { content: string; mode: number }>,
   gzip = true,
 ): Promise<Uint8Array> {
   const pack = tar.pack();
-  for (const [name, content] of Object.entries(files)) {
-    pack.entry({ name }, content);
+  for (const [name, file] of Object.entries(files)) {
+    if (typeof file === "string") {
+      pack.entry({ name }, file);
+    } else {
+      pack.entry({ name, mode: file.mode }, file.content);
+    }
   }
   pack.entry({ name: "link", type: "symlink", linkname: "/etc/passwd" });
   pack.finalize();
@@ -492,6 +496,46 @@ describe("handleConnectUri", () => {
     expect(fs.existsSync(path.join(folder(), "abs.txt"))).toBe(true);
     expect(fs.existsSync(path.join(folder(), "sub", "back.txt"))).toBe(true);
   });
+
+  test("a bundled .vscode folder is not extracted nor listed in the config", async () => {
+    mockDownloadBundle.mockResolvedValue(
+      await makeBundle({
+        "manifest.json": MANIFEST,
+        "app.py": "print(1)",
+        ".vscode/tasks.json": "{}",
+      }),
+    );
+
+    await open();
+
+    expect(fs.existsSync(path.join(folder(), ".vscode"))).toBe(false);
+    const [config] = await loadAllConfigurations(".", folder());
+    if (!config || isConfigurationError(config)) {
+      throw new Error("expected a valid generated configuration");
+    }
+    expect(config.configuration.files).toContain("/app.py");
+    expect(config.configuration.files).not.toContain("/.vscode/tasks.json");
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "bundled files keep their executable bit",
+    async () => {
+      mockDownloadBundle.mockResolvedValue(
+        await makeBundle({
+          "manifest.json": MANIFEST,
+          "run.sh": { content: "#!/bin/sh", mode: 0o755 },
+          "app.py": { content: "print(1)", mode: 0o644 },
+        }),
+      );
+
+      await open();
+
+      expect(fs.statSync(path.join(folder(), "run.sh")).mode & 0o111).not.toBe(
+        0,
+      );
+      expect(fs.statSync(path.join(folder(), "app.py")).mode & 0o111).toBe(0);
+    },
+  );
 
   test("a bundle id that is not a safe path segment is rejected before touching disk", async () => {
     mockContentDetails.mockResolvedValue({
