@@ -59,6 +59,12 @@ function isQuartoShiny(metadata: {
   return false;
 }
 
+// Compares paths the way the platform does: on Windows, ignoring case, since
+// VS Code lowercases the drive letter that Quarto may report in uppercase
+function isSamePath(a: string, b: string): boolean {
+  return path.relative(a, b) === "";
+}
+
 function isQuartoYaml(entrypointBase: string): boolean {
   return ["_quarto.yml", "_quarto.yaml"].includes(entrypointBase);
 }
@@ -200,7 +206,7 @@ export class QuartoDetector implements ContentTypeDetector {
     if (
       inspectOutput.isFileInProject &&
       projectDir !== undefined &&
-      path.resolve(projectDir) === path.resolve(baseDir)
+      isSamePath(projectDir, baseDir)
     ) {
       projectOutput = await this.quartoInspect(baseDir, cache);
       outputs.push(projectOutput);
@@ -209,7 +215,7 @@ export class QuartoDetector implements ContentTypeDetector {
     // Quarto expands a document's own `resources:` globs only when that
     // document is inspected
     for (const doc of projectOutput.documentsDeclaringResources()) {
-      if (path.resolve(doc) !== path.resolve(inspectPath)) {
+      if (!isSamePath(doc, inspectPath)) {
         outputs.push(await this.quartoInspect(doc, cache));
       }
     }
