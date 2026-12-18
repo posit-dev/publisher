@@ -142,7 +142,7 @@ async function discoverResources(
       // files at render time. Code blocks in plain .md are just illustration.
       await scanMarkdown(
         baseDir,
-        absFilePath,
+        path.dirname(absFilePath),
         content,
         ext !== ".md",
         visited,
@@ -162,15 +162,16 @@ async function discoverResources(
   }
 }
 
+// `inputDir` is the directory that relative references resolve against: the
+// file's own directory, or for an included file, that of the including page.
 async function scanMarkdown(
   baseDir: string,
-  absFilePath: string,
+  inputDir: string,
   content: string,
   scanCodeChunks: boolean,
   visited: Set<string>,
   resourceMap: Set<string>,
 ): Promise<void> {
-  const inputDir = path.dirname(absFilePath);
   const lines = content.split("\n");
 
   let inYAML = false;
@@ -280,7 +281,14 @@ async function scanMarkdown(
 
     // Quarto includes: the included file is needed to render, and so is
     // whatever it references
-    await processIncludes(line, baseDir, inputDir, visited, resourceMap);
+    await processIncludes(
+      line,
+      baseDir,
+      inputDir,
+      scanCodeChunks,
+      visited,
+      resourceMap,
+    );
   }
 
   // A chunk left unclosed at end of file still references real files
@@ -534,10 +542,14 @@ async function processHTMLLinkMatches(
   }
 }
 
+// Quarto pastes an included file into the including page, so everything the
+// included file references, including nested includes, resolves against the
+// page's directory, and its code chunks run if the page's do.
 async function processIncludes(
   line: string,
   baseDir: string,
   inputDir: string,
+  scanCodeChunks: boolean,
   visited: Set<string>,
   resourceMap: Set<string>,
 ): Promise<void> {
@@ -561,11 +573,32 @@ async function processIncludes(
     if (!absPath) {
       continue;
     }
-    const ext = path.extname(absPath).toLowerCase();
-    if (markdownExtensions.has(ext) && !visited.has(absPath)) {
-      visited.add(absPath);
-      await discoverResources(baseDir, absPath, visited, resourceMap);
+    if (!markdownExtensions.has(path.extname(absPath).toLowerCase())) {
+      continue;
     }
+    // A file included from pages in different directories resolves its
+    // references differently for each, so track it per including directory
+    const visitKey = `include:${inputDir}:${absPath}`;
+    if (visited.has(visitKey)) {
+      continue;
+    }
+    visited.add(visitKey);
+
+    let content: string;
+    try {
+      content = await fs.readFile(absPath, "utf-8");
+    } catch {
+      logger.debug(`[resourceFinder] could not read included file: ${absPath}`);
+      continue;
+    }
+    await scanMarkdown(
+      baseDir,
+      inputDir,
+      content,
+      scanCodeChunks,
+      visited,
+      resourceMap,
+    );
   }
 }
 

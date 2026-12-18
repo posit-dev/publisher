@@ -794,6 +794,33 @@ describe("QuartoDetector", () => {
       expect(configs[0]?.quarto?.engines).toEqual(["knitr", "markdown"]);
     });
 
+    test.each([
+      ["an R kernel", "ir", "R", undefined],
+      ["a Python kernel", "python3", "python", {}],
+    ])(
+      "a notebook page with %s needs Python only for Python",
+      async (_label, kernelName, language, expectedPython) => {
+        const notebookPath = path.join(projectDir, "analysis.ipynb");
+        const notebook = JSON.stringify({
+          metadata: { kernelspec: { name: kernelName, language } },
+          cells: [],
+        });
+        mockReadFile.mockImplementation((filePath: string) =>
+          Promise.resolve(
+            path.basename(filePath) === "analysis.ipynb"
+              ? notebook
+              : "Just prose.\n",
+          ),
+        );
+        const inspect = JSON.parse(pageInspectOutput(["markdown"]));
+        inspect.project.files.input = [indexPath, notebookPath];
+        mockExecFile.mockResolvedValue({ stdout: JSON.stringify(inspect) });
+
+        const configs = await detector.inferType(projectDir, "index.qmd");
+        expect(configs[0]?.python).toEqual(expectedPython);
+      },
+    );
+
     test("markdown-only project needs neither R nor Python", async () => {
       mockPages("Just prose.\n");
       mockExecFile.mockResolvedValue({
@@ -861,6 +888,27 @@ describe("QuartoDetector", () => {
       expect(files).toContain("/styles.css");
       expect(files.filter((f) => f.includes(".."))).toEqual([]);
       expect(files.filter((f) => f.includes("julia-engine"))).toEqual([]);
+    });
+
+    test("resolves a document's resource_files against the document's directory", async () => {
+      mockExecFile.mockResolvedValue({
+        stdout: makeInspectOutput({
+          files: {
+            input: [inProject("posts", "page.qmd")],
+            configResources: [],
+          },
+          fileInformation: {
+            [inProject("posts", "page.qmd")]: {
+              metadata: { resource_files: ["data.csv"] },
+            },
+          },
+        }),
+      });
+
+      const configs = await detector.inferType(projectDir, "_quarto.yml");
+      const files = configs[0]?.files ?? [];
+      expect(files).toContain("/posts/data.csv");
+      expect(files).not.toContain("/data.csv");
     });
 
     test("lists a file once even when quarto reports it more than once", async () => {

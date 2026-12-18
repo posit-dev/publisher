@@ -177,13 +177,13 @@ export class QuartoInspectOutput {
       return [];
     }
     const result: string[] = [];
-    for (const fileInfo of Object.values(this.data.fileInformation)) {
-      const resourceFiles = fileInfo.metadata?.resource_files;
-      if (resourceFiles) {
-        for (const rf of resourceFiles) {
-          if (!result.includes(rf)) {
-            result.push(rf);
-          }
+    for (const [file, fileInfo] of Object.entries(this.data.fileInformation)) {
+      // Entries are relative to the document that declares them
+      const docDir = path.dirname(file);
+      for (const rf of fileInfo.metadata?.resource_files ?? []) {
+        const resolved = path.isAbsolute(rf) ? rf : path.join(docDir, rf);
+        if (!result.includes(resolved)) {
+          result.push(resolved);
         }
       }
     }

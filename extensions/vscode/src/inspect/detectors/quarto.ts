@@ -39,6 +39,33 @@ const quartoSuffixesLower = quartoSuffixes.map((s) => s.toLowerCase());
 // Extensions of files whose content `{{< include >}}` can pull into a page
 const markdownExtensions = new Set([".md", ".rmd", ".qmd"]);
 
+// The language of a notebook's kernel, lowercased, from its kernelspec or
+// language_info metadata; undefined if it can't be read or isn't set
+async function notebookKernelLanguage(
+  notebookPath: string,
+): Promise<string | undefined> {
+  let notebook: unknown;
+  try {
+    notebook = JSON.parse(await fs.readFile(notebookPath, "utf-8"));
+  } catch (err: unknown) {
+    logger.debug(`[quarto] could not read notebook ${notebookPath}: ${err}`);
+    return undefined;
+  }
+  const metadata = property(notebook, "metadata");
+  const language =
+    property(property(metadata, "kernelspec"), "language") ??
+    property(property(metadata, "language_info"), "name");
+  return typeof language === "string" ? language.toLowerCase() : undefined;
+}
+
+function property(value: unknown, key: string): unknown {
+  if (typeof value !== "object" || value === null) {
+    return undefined;
+  }
+  const found: unknown = Reflect.get(value, key);
+  return found;
+}
+
 function isQuartoShiny(metadata: {
   runtime?: string;
   server?: unknown;
@@ -247,7 +274,8 @@ export class QuartoDetector implements ContentTypeDetector {
     }
     const langs = await this.detectLanguagesInFiles(documents);
     const needR = langs.needsR;
-    const needPython = langs.needsPython || notebooks.length > 0;
+    const needPython =
+      langs.needsPython || (await this.anyPythonNotebook(notebooks));
 
     const engines = [...inspectOutput.engines];
     if (needPython || this.needsPython(inspectOutput)) {
@@ -642,6 +670,18 @@ export class QuartoDetector implements ContentTypeDetector {
     files.push(...assets);
 
     return cfg;
+  }
+
+  // Whether any of the notebooks runs on a Python kernel. A notebook that
+  // doesn't name its kernel language is assumed to be Python, the default.
+  private async anyPythonNotebook(notebookPaths: string[]): Promise<boolean> {
+    for (const notebookPath of notebookPaths) {
+      const language = await notebookKernelLanguage(notebookPath);
+      if (language === undefined || language === "python") {
+        return true;
+      }
+    }
+    return false;
   }
 
   private async detectLanguagesInFiles(
