@@ -162,10 +162,15 @@ export class QuartoInspectOutput {
     );
   }
 
+  /**
+   * The documents Quarto renders: the project's inputs, or for a document
+   * outside any project, whose project lists no inputs, the document itself.
+   */
   inputFiles(): string[] {
-    return (
-      this.projectFiles.input ?? Object.keys(this.data.fileInformation ?? {})
-    );
+    const inputs = this.projectFiles.input ?? [];
+    return inputs.length > 0
+      ? inputs
+      : Object.keys(this.data.fileInformation ?? {});
   }
 
   configResources(): string[] {

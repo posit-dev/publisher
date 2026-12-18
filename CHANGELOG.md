@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Choosing a page of a Quarto project as the entrypoint, such as a website's `index.qmd`, configures the R, Python and Quarto engines that the whole project needs, not just that page. (#3190)
-- Files that a Quarto project includes with `{{< include >}}`, and files matched by `resources:` in `_quarto.yml` or a document's front matter, are included in the deployment, so the project renders on Connect instead of failing with "Include directive failed". `resource_files` listed in a document's front matter are found relative to that document. (#4536)
+- Files that a Quarto project includes with `{{< include >}}`, and files matched by `resources:` in `_quarto.yml` or a document's front matter, are included in the deployment, so the project renders on Connect instead of failing with "Include directive failed". `resource_files` listed in a document's front matter are found relative to that document, and a document outside a Quarto project that lists `resource_files` is deployed along with them. (#4536)
 - The generated configuration for a Quarto project lists only files inside the project, not files from the Quarto installation such as the Julia engine extension that ships with Quarto. (#4537)
 
 ## [2.14.0]

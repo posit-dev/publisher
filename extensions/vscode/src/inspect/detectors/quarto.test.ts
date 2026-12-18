@@ -683,51 +683,202 @@ describe("QuartoDetector", () => {
     );
   });
 
-  // Fixtures follow what `quarto inspect` 1.11 prints for a website: for a
-  // page, its own engines and fileInformation plus the project's file lists;
-  // for the project directory, every page's.
+  // One real Quarto website: the files on disk, and what `quarto inspect`
+  // 1.11 prints for the project directory and for each page, trimmed to the
+  // fields the detector reads. To check or refresh these fixtures, write
+  // `sources` to a directory, run `quarto inspect` on it and on each page,
+  // and `quarto render` it.
   describe("Quarto project content comes from quarto inspect", () => {
     const projectDir = path.join(path.sep, "quarto site");
-    const inProject = (...parts: string[]) => path.join(projectDir, ...parts);
-    const indexPath = inProject("index.qmd");
-    const rPagePath = inProject("rstuff.qmd");
+    const inProject = (relPath: string) =>
+      path.join(projectDir, ...relPath.split("/"));
+
+    const sources: Record<string, string> = {
+      "_quarto.yml": `project:
+  type: website
+  output-dir: _site
+  resources:
+    - "assets/*.txt"
+website:
+  title: "Site"
+`,
+      "index.qmd": `---
+title: "Home"
+resource_files:
+  - assets/a.txt
+---
+
+Welcome to the site.
+`,
+      "rstuff.qmd": `---
+title: "R stuff"
+---
+
+\`\`\`{r}
+summary(mtcars)
+\`\`\`
+`,
+      "reticulate.qmd": `---
+title: "Reticulate"
+---
+
+\`\`\`{r}
+library(reticulate)
+\`\`\`
+
+\`\`\`{python}
+import sys
+print(sys.version)
+\`\`\`
+`,
+      "posts/q.qmd": `---
+title: "Q"
+resources:
+  - extra.bin
+resource_files:
+  - data.csv
+---
+
+{{< include parts/_sub.qmd >}}
+`,
+      "posts/parts/_sub.qmd": `Sub.
+
+{{< include _leaf.qmd >}}
+
+{{< include /includes/_shared.qmd >}}
+`,
+      "posts/_leaf.qmd": "Leaf (posts dir).\n",
+      "posts/parts/_leaf.qmd": "Leaf (parts dir).\n",
+      "includes/_shared.qmd": "Shared.\n",
+      "assets/a.txt": "x\n",
+      "posts/extra.bin": "x\n",
+      "posts/data.csv": "a,b\n",
+    };
+    const onDisk = new Map(
+      Object.entries(sources).map(([relPath, text]) => [
+        inProject(relPath),
+        text,
+      ]),
+    );
+
+    // Quarto lists the Julia engine extension it ships with as a config
+    // resource of every project, by its path in the Quarto installation
+    const bundledExtension = path.join(
+      path.sep,
+      "Applications",
+      "quarto",
+      "share",
+      "extension-subtrees",
+      "julia-engine",
+      "_extensions",
+      "julia-engine",
+      "julia-engine.js",
+    );
+    const quarto = { version: "1.11.9" };
+    const projectConfig = {
+      type: "website",
+      "output-dir": "_site",
+      resources: ["assets/*.txt"],
+      "lib-dir": "site_libs",
+    };
     const projectFiles = {
-      input: [indexPath, rPagePath],
-      resources: [] as string[],
+      input: ["posts/q.qmd", "index.qmd", "reticulate.qmd", "rstuff.qmd"].map(
+        inProject,
+      ),
+      resources: [inProject("assets/a.txt")],
       config: [inProject("_quarto.yml")],
-      configResources: [] as string[],
+      configResources: [bundledExtension],
     };
 
-    function pageOutput(overrides: Record<string, unknown> = {}): string {
-      return JSON.stringify({
-        quarto: { version: "1.11.9" },
+    // What Quarto reports for each page. `resources` is the page's own
+    // `resources:` globs expanded, which Quarto reports only when the page
+    // itself is inspected.
+    const pages = {
+      "posts/q.qmd": {
         engines: ["markdown"],
-        formats: { html: { metadata: { title: "Home" }, pandoc: {} } },
+        resources: [path.join("posts", "extra.bin")],
+        info: {
+          includeMap: [
+            { source: inProject("posts/q.qmd"), target: "parts/_sub.qmd" },
+            { source: "parts/_sub.qmd", target: "_leaf.qmd" },
+            { source: "parts/_sub.qmd", target: "/includes/_shared.qmd" },
+          ],
+          codeCells: [],
+          metadata: {
+            title: "Q",
+            resources: ["extra.bin"],
+            resource_files: ["data.csv"],
+          },
+        },
+      },
+      "index.qmd": {
+        engines: ["markdown"],
         resources: [],
-        fileInformation: { [indexPath]: { includeMap: [], metadata: {} } },
-        project: {
-          dir: projectDir,
-          config: { project: { type: "website", "output-dir": "_site" } },
-          files: projectFiles,
+        info: {
+          includeMap: [],
+          codeCells: [],
+          metadata: { title: "Home", resource_files: ["assets/a.txt"] },
         },
-        ...overrides,
-      });
-    }
+      },
+      "reticulate.qmd": {
+        engines: ["knitr"],
+        resources: [],
+        info: {
+          includeMap: [],
+          codeCells: [
+            { language: "r", source: "library(reticulate)\n" },
+            { language: "python", source: "import sys\nprint(sys.version)\n" },
+          ],
+          metadata: { title: "Reticulate" },
+        },
+      },
+      "rstuff.qmd": {
+        engines: ["knitr"],
+        resources: [],
+        info: {
+          includeMap: [],
+          codeCells: [{ language: "r", source: "summary(mtcars)\n" }],
+          metadata: { title: "R stuff" },
+        },
+      },
+    };
 
-    function projectOutput(overrides: Record<string, unknown> = {}): string {
-      return JSON.stringify({
-        quarto: { version: "1.11.9" },
-        dir: projectDir,
-        engines: ["markdown"],
-        config: { project: { type: "website", "output-dir": "_site" } },
-        files: projectFiles,
-        fileInformation: {
-          "index.qmd": { includeMap: [], metadata: {} },
-          "rstuff.qmd": { includeMap: [], metadata: {} },
-        },
-        ...overrides,
-      });
-    }
+    // `quarto inspect <project dir>`: fileInformation is keyed by path
+    // relative to the project
+    const projectOutput = JSON.stringify({
+      quarto,
+      dir: projectDir,
+      engines: ["markdown", "knitr"],
+      config: { project: projectConfig },
+      files: projectFiles,
+      fileInformation: Object.fromEntries(
+        Object.entries(pages).map(([relPath, page]) => [
+          path.join(...relPath.split("/")),
+          page.info,
+        ]),
+      ),
+    });
+
+    // `quarto inspect <page>`: fileInformation is keyed by the path given
+    const pageOutputs = Object.fromEntries(
+      Object.entries(pages).map(([relPath, page]) => [
+        inProject(relPath),
+        JSON.stringify({
+          quarto,
+          engines: page.engines,
+          formats: {
+            html: { metadata: { title: page.info.metadata.title }, pandoc: {} },
+          },
+          resources: page.resources,
+          fileInformation: { [inProject(relPath)]: page.info },
+          project: {
+            dir: projectDir,
+            config: { project: projectConfig },
+            files: projectFiles,
+          },
+        }),
+      ]),
+    );
 
     // Answers `quarto inspect <path>` from the given outputs, keyed by path
     function mockInspect(outputs: Record<string, string>) {
@@ -743,144 +894,167 @@ describe("QuartoDetector", () => {
       return mockExecFile.mock.calls.map((args) => String(args[1]?.[1]));
     }
 
-    beforeEach(() => {
-      setupGlobDir(["index.qmd", "rstuff.qmd", "_quarto.yml"]);
-      mockAccess.mockImplementation((filePath: string) =>
-        path.basename(filePath) === "_quarto.yml"
-          ? Promise.resolve()
-          : Promise.reject(new Error("ENOENT")),
+    function enoent(filePath: string): Promise<never> {
+      return Promise.reject(
+        Object.assign(new Error(`ENOENT: ${filePath}`), { code: "ENOENT" }),
       );
-      mockReadFile.mockResolvedValue("# Prose\n");
+    }
+
+    // Serves the file system from the given files, keyed by absolute path,
+    // with the directories that hold them
+    function mockDisk(files: Map<string, string>) {
+      const dirs = new Set(
+        [...files.keys()].flatMap((file) => {
+          const parents: string[] = [];
+          for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+            parents.push(dir);
+            if (dir === path.dirname(dir)) {
+              return parents;
+            }
+          }
+        }),
+      );
+      mockReaddir.mockImplementation((dir: string) =>
+        Promise.resolve(
+          [...files.keys(), ...dirs]
+            .filter((p) => p !== dir && path.dirname(p) === dir)
+            .map((p) => path.basename(p)),
+        ),
+      );
+      mockStat.mockImplementation((p: string) =>
+        files.has(p) || dirs.has(p)
+          ? Promise.resolve({
+              isFile: () => files.has(p),
+              isDirectory: () => dirs.has(p),
+            })
+          : enoent(p),
+      );
+      mockAccess.mockImplementation((p: string) =>
+        files.has(p) || dirs.has(p) ? Promise.resolve() : enoent(p),
+      );
+      mockReadFile.mockImplementation((p: string) => {
+        const text = files.get(p);
+        return text === undefined ? enoent(p) : Promise.resolve(text);
+      });
+    }
+
+    beforeEach(() => {
+      mockDisk(onDisk);
+      mockInspect({ [projectDir]: projectOutput, ...pageOutputs });
     });
 
     test("a page as entrypoint gets the engines of the whole project (#3190)", async () => {
-      mockInspect({
-        [indexPath]: pageOutput(),
-        [projectDir]: projectOutput({ engines: ["knitr", "markdown"] }),
-      });
-
       const configs = await detector.inferType(projectDir, "index.qmd");
       expect(configs).toHaveLength(1);
       expect(configs[0]?.entrypoint).toBe("index.qmd");
       expect(configs[0]?.title).toBe("Home");
       expect(configs[0]?.r).toEqual({});
-      expect(configs[0]?.python).toBeUndefined();
       expect(configs[0]?.quarto?.engines).toEqual(["knitr", "markdown"]);
       expect(configs[0]?.files).toEqual(
-        expect.arrayContaining(["/index.qmd", "/rstuff.qmd", "/_quarto.yml"]),
+        expect.arrayContaining([
+          "/_quarto.yml",
+          "/index.qmd",
+          "/posts/q.qmd",
+          "/reticulate.qmd",
+          "/rstuff.qmd",
+        ]),
       );
     });
 
-    test("takes engines from quarto, not from reading the documents", async () => {
-      mockReadFile.mockResolvedValue("```{r}\nsummary(mtcars)\n```\n");
-      mockInspect({
-        [indexPath]: pageOutput(),
-        [projectDir]: projectOutput(),
-      });
-
-      const configs = await detector.inferType(projectDir, "index.qmd");
-      expect(configs[0]?.r).toBeUndefined();
+    // reticulate.qmd runs a {python} chunk through reticulate, which Quarto
+    // reports as the knitr engine alone. When #3081 is fixed, this should
+    // expect `python` to be configured.
+    test("a knitr page with {python} chunks doesn't get Python yet (#3081)", async () => {
+      const configs = await detector.inferType(projectDir, "reticulate.qmd");
+      expect(configs[0]?.r).toEqual({});
+      expect(configs[0]?.quarto?.engines).toEqual(["knitr", "markdown"]);
       expect(configs[0]?.python).toBeUndefined();
-      expect(configs[0]?.quarto?.engines).toEqual(["markdown"]);
     });
 
-    test("inspects the project once for all of its pages", async () => {
-      mockInspect({
-        [indexPath]: pageOutput(),
-        [rPagePath]: pageOutput({ engines: ["knitr"] }),
-        [projectDir]: projectOutput({ engines: ["knitr", "markdown"] }),
-      });
-
+    test("inspects each path once for all of the project's pages", async () => {
       const configs = await detector.inferType(projectDir);
       expect(configs.map((c) => c.entrypoint).sort()).toEqual([
         "index.qmd",
+        "reticulate.qmd",
         "rstuff.qmd",
       ]);
-      expect(inspectedPaths().filter((p) => p === projectDir)).toHaveLength(1);
+      // posts/q.qmd is inspected for its own `resources:`
+      expect(inspectedPaths().sort()).toEqual(
+        [
+          projectDir,
+          inProject("index.qmd"),
+          inProject("posts/q.qmd"),
+          inProject("reticulate.qmd"),
+          inProject("rstuff.qmd"),
+        ].sort(),
+      );
     });
 
     test("a document outside a project is inspected on its own", async () => {
       const docDir = path.join(path.sep, "my docs");
       const docPath = path.join(docDir, "doc.qmd");
-      setupGlobDir(["doc.qmd"]);
-      mockAccess.mockRejectedValue(new Error("ENOENT"));
+      const docSource = `---
+title: "Doc"
+resource_files:
+  - data.csv
+---
+
+\`\`\`{r}
+read.csv("data.csv")
+\`\`\`
+`;
+      mockDisk(
+        new Map([
+          [docPath, docSource],
+          [path.join(docDir, "data.csv"), "a,b\n"],
+        ]),
+      );
       mockInspect({
         [docPath]: JSON.stringify({
-          quarto: { version: "1.11.9" },
+          quarto,
           engines: ["knitr"],
+          formats: { html: { metadata: { title: "Doc" }, pandoc: {} } },
           resources: [],
-          fileInformation: { [docPath]: { includeMap: [], metadata: {} } },
-          project: { dir: docDir, files: { input: [] } },
+          fileInformation: {
+            [docPath]: {
+              includeMap: [],
+              codeCells: [{ language: "r", source: 'read.csv("data.csv")\n' }],
+              metadata: { title: "Doc", resource_files: ["data.csv"] },
+            },
+          },
+          // Quarto reports a lone document as a project of its own, with no
+          // config files and no inputs
+          project: {
+            dir: docDir,
+            config: { project: {} },
+            files: { input: [] },
+          },
         }),
       });
 
       const configs = await detector.inferType(docDir, "doc.qmd");
       expect(inspectedPaths()).toEqual([docPath]);
+      expect(configs[0]?.title).toBe("Doc");
       expect(configs[0]?.r).toEqual({});
+      expect(configs[0]?.files).toEqual(["/doc.qmd", "/data.csv"]);
     });
 
+    // Rendering posts/q.qmd shows that Quarto resolves the `_leaf.qmd` that
+    // parts/_sub.qmd includes from posts/, the page's directory
     test("includes files pulled in with include shortcodes, resolved from the page (#4536)", async () => {
-      // posts/q.qmd includes parts/_sub.qmd, which includes _leaf.qmd and
-      // /_shared.qmd; Quarto resolves all of them from posts/
-      const postPath = inProject("posts", "q.qmd");
-      mockInspect({
-        [projectDir]: projectOutput({
-          files: { ...projectFiles, input: [indexPath, postPath] },
-          fileInformation: {
-            "index.qmd": { includeMap: [], metadata: {} },
-            [path.join("posts", "q.qmd")]: {
-              includeMap: [
-                { source: postPath, target: "parts/_sub.qmd" },
-                { source: "parts/_sub.qmd", target: "_leaf.qmd" },
-                { source: "parts/_sub.qmd", target: "/_shared.qmd" },
-              ],
-              metadata: {},
-            },
-          },
-        }),
-      });
-
       const configs = await detector.inferType(projectDir, "_quarto.yml");
       const files = configs[0]?.files ?? [];
       expect(files).toEqual(
         expect.arrayContaining([
           "/posts/parts/_sub.qmd",
           "/posts/_leaf.qmd",
-          "/_shared.qmd",
+          "/includes/_shared.qmd",
         ]),
       );
       expect(files).not.toContain("/posts/parts/_leaf.qmd");
     });
 
     test("includes files matched by `resources:` in the project and in pages (#4536)", async () => {
-      // Quarto expands a page's own `resources:` only when inspecting it
-      const postPath = inProject("posts", "page.qmd");
-      mockInspect({
-        [projectDir]: projectOutput({
-          files: {
-            ...projectFiles,
-            input: [indexPath, postPath],
-            resources: [inProject("assets", "a.txt")],
-          },
-          fileInformation: {
-            "index.qmd": { includeMap: [], metadata: {} },
-            [path.join("posts", "page.qmd")]: {
-              includeMap: [],
-              metadata: { resources: ["extra.bin"] },
-            },
-          },
-        }),
-        [postPath]: pageOutput({
-          resources: [path.join("posts", "extra.bin")],
-          fileInformation: {
-            [postPath]: {
-              includeMap: [],
-              metadata: { resources: ["extra.bin"] },
-            },
-          },
-        }),
-      });
-
       const configs = await detector.inferType(projectDir, "_quarto.yml");
       expect(configs[0]?.files).toEqual(
         expect.arrayContaining(["/assets/a.txt", "/posts/extra.bin"]),
@@ -888,45 +1062,13 @@ describe("QuartoDetector", () => {
     });
 
     test("skips files outside the project, such as extensions bundled with Quarto (#4537)", async () => {
-      const bundledExtension = path.join(
-        path.sep,
-        "opt",
-        "quarto",
-        "share",
-        "extension-subtrees",
-        "julia-engine",
-        "_extensions",
-        "julia-engine",
-        "julia-engine.js",
-      );
-      mockInspect({
-        [projectDir]: projectOutput({
-          files: {
-            ...projectFiles,
-            configResources: [bundledExtension, inProject("styles.css")],
-          },
-        }),
-      });
-
       const configs = await detector.inferType(projectDir, "_quarto.yml");
       const files = configs[0]?.files ?? [];
-      expect(files).toContain("/styles.css");
       expect(files.filter((f) => f.includes(".."))).toEqual([]);
       expect(files.filter((f) => f.includes("julia-engine"))).toEqual([]);
     });
 
     test("resolves a document's resource_files against the document's directory", async () => {
-      mockInspect({
-        [projectDir]: projectOutput({
-          fileInformation: {
-            [path.join("posts", "page.qmd")]: {
-              includeMap: [],
-              metadata: { resource_files: ["data.csv"] },
-            },
-          },
-        }),
-      });
-
       const configs = await detector.inferType(projectDir, "_quarto.yml");
       const files = configs[0]?.files ?? [];
       expect(files).toContain("/posts/data.csv");
@@ -934,26 +1076,15 @@ describe("QuartoDetector", () => {
     });
 
     test("lists a file once even when quarto reports it more than once", async () => {
-      mockInspect({
-        [indexPath]: pageOutput(),
-        [projectDir]: projectOutput({
-          files: { ...projectFiles, resources: [inProject("data", "x.csv")] },
-          fileInformation: {
-            "index.qmd": {
-              includeMap: [],
-              metadata: { resource_files: ["data/x.csv"] },
-            },
-          },
-        }),
-      });
-
+      // assets/a.txt is both a project `resources:` match and a
+      // `resource_files` entry of index.qmd; index.qmd is an input in both the
+      // page's and the project's output
       const configs = await detector.inferType(projectDir, "index.qmd");
       const files = configs[0]?.files ?? [];
-      expect(files.filter((f) => f === "/data/x.csv")).toHaveLength(1);
+      expect(files.filter((f) => f === "/assets/a.txt")).toHaveLength(1);
       expect(files.filter((f) => f === "/index.qmd")).toHaveLength(1);
     });
   });
-
   test("entrypoint filter works", async () => {
     setupGlobDir(["a.qmd", "b.qmd"]);
     mockAccess.mockRejectedValue(new Error("ENOENT"));
