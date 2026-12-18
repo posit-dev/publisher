@@ -25,6 +25,13 @@ const markdownImgRe = /!\[.*?\]\((.*?)(?:\s+["'].*?["'])?\)/g;
 const markdownLinkRe = /\[.*?\]\((.*?)(?:\s+["'].*?["'])?\)/g;
 // Inline HTML img in markdown: <img src="path" ...>
 const htmlImgInMarkdownRe = /<img\s+[^>]*src=["'](.*?)["'][^>]*>/g;
+// Quarto include shortcode: {{< include _part.qmd >}}, optionally quoted
+const includeShortcodeRe =
+  /\{\{<\s*include\s+(?:"([^"]+)"|'([^']+)'|([^\s>]+))\s*>\}\}/g;
+
+// Extensions of included files to scan in turn, since their content is
+// rendered as part of the including document
+const markdownExtensions = new Set([".md", ".rmd", ".qmd"]);
 
 // HTML resource patterns
 const htmlPatterns = [
@@ -270,6 +277,10 @@ async function scanMarkdown(
       visited,
       resourceMap,
     );
+
+    // Quarto includes: the included file is needed to render, and so is
+    // whatever it references
+    await processIncludes(line, baseDir, inputDir, visited, resourceMap);
   }
 
   // A chunk left unclosed at end of file still references real files
@@ -523,8 +534,44 @@ async function processHTMLLinkMatches(
   }
 }
 
+async function processIncludes(
+  line: string,
+  baseDir: string,
+  inputDir: string,
+  visited: Set<string>,
+  resourceMap: Set<string>,
+): Promise<void> {
+  includeShortcodeRe.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = includeShortcodeRe.exec(line)) !== null) {
+    const target = match[1] ?? match[2] ?? match[3];
+    if (!target || isWebURL(target)) {
+      continue;
+    }
+    const added = await addResource(
+      baseDir,
+      inputDir,
+      target,
+      false,
+      visited,
+      resourceMap,
+    );
+    if (!added) {
+      continue;
+    }
+    const absPath = path.join(baseDir, added);
+    const ext = path.extname(absPath).toLowerCase();
+    if (markdownExtensions.has(ext) && !visited.has(absPath)) {
+      visited.add(absPath);
+      await discoverResources(baseDir, absPath, visited, resourceMap);
+    }
+  }
+}
+
 // ---- Resource validation and addition ----
 
+// Adds a referenced file to the resource map if it exists inside the project.
+// Returns its project-relative path, or undefined if it was skipped.
 async function addResource(
   baseDir: string,
   inputDir: string,
@@ -532,7 +579,7 @@ async function addResource(
   explicit: boolean,
   visited: Set<string>,
   resourceMap: Set<string>,
-): Promise<void> {
+): Promise<string | undefined> {
   logger.debug(`[resourceFinder] found resource, validating: ${relpath}`);
 
   // Resolve absolute path: leading "/" means relative to baseDir
@@ -554,7 +601,7 @@ async function addResource(
     logger.debug(
       `[resourceFinder] resource outside the project directory: ${relpath}`,
     );
-    return;
+    return undefined;
   }
 
   // Check existence on disk
@@ -565,12 +612,12 @@ async function addResource(
     logger.debug(
       `[resourceFinder] resource does not exist on disk: ${relpath}`,
     );
-    return;
+    return undefined;
   }
 
   // Only allow directories for explicit resource_files declarations
   if (!explicit && stat.isDirectory()) {
-    return;
+    return undefined;
   }
 
   // Add to map if not already tracked
@@ -585,6 +632,7 @@ async function addResource(
     visited.add(absPath);
     await discoverResources(baseDir, absPath, visited, resourceMap);
   }
+  return relToBase;
 }
 
 // ---- YAML resource_files parsing ----

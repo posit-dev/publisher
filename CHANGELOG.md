@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Choosing a page of a Quarto project as the entrypoint, such as a website's `index.qmd`, configures the whole project. Connect renders every page of the project, so Publisher adds the `[r]` or `[python]` section and Quarto engines that any page needs, not just the page you picked. A website whose R code is only on other pages deploys without having to pick `_quarto.yml` as the entrypoint. (#3190)
+- Files that a Quarto project includes with `{{< include >}}`, and files matched by `resources:` in `_quarto.yml` or a document's front matter, are included in the deployment, so the project renders on Connect instead of failing with "Include directive failed". (#4536)
+- The generated configuration for a Quarto project no longer lists files from the Quarto installation, such as the Julia engine extension that ships with Quarto, as `"/../../…"` paths. (#4537)
 
 ## [2.14.0]
 

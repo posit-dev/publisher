@@ -789,6 +789,84 @@ describe("QuartoDetector", () => {
     });
   });
 
+  describe("project files from quarto inspect", () => {
+    const projectDir = path.join(path.sep, "quarto site");
+    const inProject = (...parts: string[]) => path.join(projectDir, ...parts);
+
+    beforeEach(() => {
+      setupGlobDir(["index.qmd"]);
+      mockAccess.mockRejectedValue(new Error("ENOENT"));
+      mockReadFile.mockResolvedValue("# Prose\n");
+    });
+
+    test("includes files matched by `resources:` in the project and the document", async () => {
+      mockExecFile.mockResolvedValue({
+        stdout: makeInspectOutput({
+          files: {
+            input: [inProject("index.qmd")],
+            resources: [inProject("assets", "a.txt")],
+            configResources: [],
+          },
+          resources: [inProject("downloads", "report.pdf")],
+        }),
+      });
+
+      const configs = await detector.inferType(projectDir, "_quarto.yml");
+      expect(configs[0]?.files).toEqual(
+        expect.arrayContaining(["/assets/a.txt", "/downloads/report.pdf"]),
+      );
+    });
+
+    test("skips files outside the project, such as extensions bundled with Quarto", async () => {
+      const bundledExtension = path.join(
+        path.sep,
+        "opt",
+        "quarto",
+        "share",
+        "extension-subtrees",
+        "julia-engine",
+        "_extensions",
+        "julia-engine",
+        "julia-engine.js",
+      );
+      mockExecFile.mockResolvedValue({
+        stdout: makeInspectOutput({
+          files: {
+            input: [inProject("index.qmd")],
+            configResources: [bundledExtension, inProject("styles.css")],
+          },
+        }),
+      });
+
+      const configs = await detector.inferType(projectDir, "_quarto.yml");
+      const files = configs[0]?.files ?? [];
+      expect(files).toContain("/styles.css");
+      expect(files.filter((f) => f.includes(".."))).toEqual([]);
+      expect(files.filter((f) => f.includes("julia-engine"))).toEqual([]);
+    });
+
+    test("lists a file once even when quarto reports it more than once", async () => {
+      mockExecFile.mockResolvedValue({
+        stdout: makeInspectOutput({
+          files: {
+            input: [inProject("index.qmd")],
+            resources: [inProject("data", "x.csv")],
+            configResources: [],
+          },
+          fileInformation: {
+            [inProject("index.qmd")]: {
+              metadata: { resource_files: ["data/x.csv"] },
+            },
+          },
+        }),
+      });
+
+      const configs = await detector.inferType(projectDir, "_quarto.yml");
+      const files = configs[0]?.files ?? [];
+      expect(files.filter((f) => f === "/data/x.csv")).toHaveLength(1);
+    });
+  });
+
   test("entrypoint filter works", async () => {
     setupGlobDir(["a.qmd", "b.qmd"]);
     mockAccess.mockRejectedValue(new Error("ENOENT"));
