@@ -73,6 +73,8 @@ const mocks = vi.hoisted(() => ({
     incomplete: [],
   }),
   scanRPackages: vi.fn().mockResolvedValue(undefined),
+  ensureRenvInstalled: vi.fn().mockResolvedValue(undefined),
+  RenvInstallDeclinedError: class RenvInstallDeclinedError extends Error {},
   fileExists: vi.fn().mockResolvedValue(false),
   needsPythonPackageScan: vi.fn(),
 }));
@@ -95,6 +97,11 @@ vi.mock("src/interpreters/rPackages", () => ({
   scanRPackages: mocks.scanRPackages,
 }));
 
+vi.mock("src/utils/renv", () => ({
+  ensureRenvInstalled: mocks.ensureRenvInstalled,
+  RenvInstallDeclinedError: mocks.RenvInstallDeclinedError,
+}));
+
 vi.mock("src/utils/files", async (importOriginal) => ({
   ...(await importOriginal<typeof import("src/utils/files")>()),
   fileExists: mocks.fileExists,
@@ -115,6 +122,7 @@ vi.mock("src/utils/positronSettings", () => ({
   getPositronRepoSettings: vi.fn(() => undefined),
 }));
 
+import { window } from "vscode";
 import { HomeViewProvider } from "./homeView";
 import { configurationFactory } from "src/test/unit-test-utils/factories";
 import { Configuration } from "src/api";
@@ -212,6 +220,7 @@ describe("HomeViewProvider scan handlers", () => {
 
     await provider["onScanForRPackageRequirements"]();
 
+    expect(mocks.ensureRenvInstalled).toHaveBeenCalledOnce();
     expect(mocks.scanRPackages).toHaveBeenCalledOnce();
     expect(mocks.includeFile).toHaveBeenCalledWith(
       "my-config",
@@ -234,6 +243,44 @@ describe("HomeViewProvider scan handlers", () => {
     await provider["onScanForRPackageRequirements"]();
 
     expect(mocks.includeFile).not.toHaveBeenCalled();
+  });
+
+  test("R scan stops quietly when the user declines to install renv", async () => {
+    const config = configurationFactory.build();
+    config.configuration.r = {
+      version: "4.4.0",
+      packageFile: "renv.lock",
+      packageManager: "renv",
+    };
+    mocks.ensureRenvInstalled.mockRejectedValueOnce(
+      new mocks.RenvInstallDeclinedError(),
+    );
+    const provider = makeProvider(config);
+
+    await provider["onScanForRPackageRequirements"]();
+
+    expect(mocks.scanRPackages).not.toHaveBeenCalled();
+    expect(window.showInformationMessage).not.toHaveBeenCalled();
+  });
+
+  test("R scan reports renv installation failures", async () => {
+    const config = configurationFactory.build();
+    config.configuration.r = {
+      version: "4.4.0",
+      packageFile: "renv.lock",
+      packageManager: "renv",
+    };
+    mocks.ensureRenvInstalled.mockRejectedValueOnce(
+      new Error("renv installation failed: no network"),
+    );
+    const provider = makeProvider(config);
+
+    await provider["onScanForRPackageRequirements"]();
+
+    expect(mocks.scanRPackages).not.toHaveBeenCalled();
+    expect(window.showInformationMessage).toHaveBeenCalledWith(
+      expect.stringContaining("no network"),
+    );
   });
 });
 
