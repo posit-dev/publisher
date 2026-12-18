@@ -25,13 +25,6 @@ const markdownImgRe = /!\[.*?\]\((.*?)(?:\s+["'].*?["'])?\)/g;
 const markdownLinkRe = /\[.*?\]\((.*?)(?:\s+["'].*?["'])?\)/g;
 // Inline HTML img in markdown: <img src="path" ...>
 const htmlImgInMarkdownRe = /<img\s+[^>]*src=["'](.*?)["'][^>]*>/g;
-// Quarto include shortcode: {{< include _part.qmd >}}, optionally quoted
-const includeShortcodeRe =
-  /\{\{<\s*include\s+(?:"([^"]+)"|'([^']+)'|([^\s>]+))\s*>\}\}/g;
-
-// Extensions of included files to scan in turn, since their content is
-// rendered as part of the including document
-const markdownExtensions = new Set([".md", ".rmd", ".qmd"]);
 
 // HTML resource patterns
 const htmlPatterns = [
@@ -142,7 +135,7 @@ async function discoverResources(
       // files at render time. Code blocks in plain .md are just illustration.
       await scanMarkdown(
         baseDir,
-        path.dirname(absFilePath),
+        absFilePath,
         content,
         ext !== ".md",
         visited,
@@ -162,16 +155,15 @@ async function discoverResources(
   }
 }
 
-// `inputDir` is the directory that relative references resolve against: the
-// file's own directory, or for an included file, that of the including page.
 async function scanMarkdown(
   baseDir: string,
-  inputDir: string,
+  absFilePath: string,
   content: string,
   scanCodeChunks: boolean,
   visited: Set<string>,
   resourceMap: Set<string>,
 ): Promise<void> {
+  const inputDir = path.dirname(absFilePath);
   const lines = content.split("\n");
 
   let inYAML = false;
@@ -275,17 +267,6 @@ async function scanMarkdown(
       baseDir,
       inputDir,
       false,
-      visited,
-      resourceMap,
-    );
-
-    // Quarto includes: the included file is needed to render, and so is
-    // whatever it references
-    await processIncludes(
-      line,
-      baseDir,
-      inputDir,
-      scanCodeChunks,
       visited,
       resourceMap,
     );
@@ -542,70 +523,8 @@ async function processHTMLLinkMatches(
   }
 }
 
-// Quarto pastes an included file into the including page, so everything the
-// included file references, including nested includes, resolves against the
-// page's directory, and its code chunks run if the page's do.
-async function processIncludes(
-  line: string,
-  baseDir: string,
-  inputDir: string,
-  scanCodeChunks: boolean,
-  visited: Set<string>,
-  resourceMap: Set<string>,
-): Promise<void> {
-  // Collect every target before awaiting: scanning an included file reuses
-  // the global regex, which would reset its position within this line.
-  // Escaped shortcodes ({{{< include >}}}) and examples in code blocks also
-  // match, which is harmless since only files that exist are added.
-  const targets = [...line.matchAll(includeShortcodeRe)]
-    .map((match) => match[1] ?? match[2] ?? match[3])
-    .filter((target): target is string => !!target && !isWebURL(target));
-
-  for (const target of targets) {
-    const absPath = await addResource(
-      baseDir,
-      inputDir,
-      target,
-      false,
-      visited,
-      resourceMap,
-    );
-    if (!absPath) {
-      continue;
-    }
-    if (!markdownExtensions.has(path.extname(absPath).toLowerCase())) {
-      continue;
-    }
-    // A file included from pages in different directories resolves its
-    // references differently for each, so track it per including directory
-    const visitKey = `include:${inputDir}:${absPath}`;
-    if (visited.has(visitKey)) {
-      continue;
-    }
-    visited.add(visitKey);
-
-    let content: string;
-    try {
-      content = await fs.readFile(absPath, "utf-8");
-    } catch {
-      logger.debug(`[resourceFinder] could not read included file: ${absPath}`);
-      continue;
-    }
-    await scanMarkdown(
-      baseDir,
-      inputDir,
-      content,
-      scanCodeChunks,
-      visited,
-      resourceMap,
-    );
-  }
-}
-
 // ---- Resource validation and addition ----
 
-// Adds a referenced file to the resource map if it exists inside the project.
-// Returns its absolute path, or undefined if it was skipped.
 async function addResource(
   baseDir: string,
   inputDir: string,
@@ -613,7 +532,7 @@ async function addResource(
   explicit: boolean,
   visited: Set<string>,
   resourceMap: Set<string>,
-): Promise<string | undefined> {
+): Promise<void> {
   logger.debug(`[resourceFinder] found resource, validating: ${relpath}`);
 
   // Resolve absolute path: leading "/" means relative to baseDir
@@ -635,7 +554,7 @@ async function addResource(
     logger.debug(
       `[resourceFinder] resource outside the project directory: ${relpath}`,
     );
-    return undefined;
+    return;
   }
 
   // Check existence on disk
@@ -646,12 +565,12 @@ async function addResource(
     logger.debug(
       `[resourceFinder] resource does not exist on disk: ${relpath}`,
     );
-    return undefined;
+    return;
   }
 
   // Only allow directories for explicit resource_files declarations
   if (!explicit && stat.isDirectory()) {
-    return undefined;
+    return;
   }
 
   // Add to map if not already tracked
@@ -666,7 +585,6 @@ async function addResource(
     visited.add(absPath);
     await discoverResources(baseDir, absPath, visited, resourceMap);
   }
-  return absPath;
 }
 
 // ---- YAML resource_files parsing ----
