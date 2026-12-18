@@ -31,6 +31,20 @@ vi.mock("src/inspect", () => ({
     },
   ]),
 }));
+vi.mock("src/inspect/deployTarget", () => ({
+  resolveDeployTarget: vi.fn(() => ({
+    status: "ok",
+    result: {
+      projectDir: "repo",
+      configuration: {
+        type: "python-shiny",
+        entrypoint: "pkg/app.py",
+        entrypointObjectRef: "pkg.app:app",
+      },
+    },
+    projectDirCandidates: ["repo/pkg", "repo", "."],
+  })),
+}));
 vi.mock("src/interpreters", () => ({
   getInterpreterDefaults: vi.fn(() => ({
     python: {
@@ -43,11 +57,15 @@ vi.mock("src/interpreters", () => ({
     preferredRPath: "",
   })),
 }));
+vi.mock("./interpreterPaths", () => ({
+  selectedInterpreterPaths: vi.fn(() => ({ pythonPath: "/usr/bin/python3" })),
+}));
 vi.mock("src/toml", () => ({
   loadAllConfigurations: vi.fn(() => []),
   loadAllDeployments: vi.fn(() => []),
 }));
 vi.mock("src/api", () => ({
+  entrypointFile: (c: { entrypoint?: string }) => c.entrypoint,
   isConfigurationError: () => false,
   isContentRecordError: () => false,
 }));
@@ -125,6 +143,13 @@ describe("PlanDeploymentTool", () => {
     );
     const data = parse(res);
     expect(data.candidates[0].contentType).toBe("python-shiny");
+    expect(data.candidates[0].projectDir).toBe("repo");
+    expect(data.candidates[0].configuredEntrypoint).toBe("pkg.app:app");
+    expect(data.candidates[0].projectDirOptions).toEqual([
+      "repo/pkg",
+      "repo",
+      ".",
+    ]);
     expect(data.credentials).toEqual([
       { name: "prod", url: "https://c", serverType: ServerType.CONNECT },
     ]);

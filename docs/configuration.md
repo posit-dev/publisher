@@ -39,6 +39,20 @@ Indicates the type of content being deployed. Valid values are:
 Name of the primary file containing the content. For Python flask, dash, fastapi, and python-shiny projects, this specifies the object within the
 file in module:object format. See [understanding entrypoints](https://docs.posit.co/connect/user/publishing-cli-apps/#understanding-entrypoints) for additional information.
 
+Paths are relative to the project directory, the folder that holds `.posit/`. For Flask, FastAPI, Dash, Shiny and Gradio apps, Connect imports the entrypoint as a module from the project directory, so an app in a subfolder is written with dots, and the object after a colon:
+
+```toml
+# my_pkg/server.py, with an app object named `app`
+entrypoint = "my_pkg.server:app"
+
+# app.py, with an app object named `api`
+entrypoint = "app:api"
+```
+
+Without an object, Connect uses the first of `app`, `application` or `demo` that the module defines, or else calls a `create_app()` or `make_app()` function. Streamlit, Bokeh, Panel and Voilà apps take a file path, such as `dashboards/app.py`. R Shiny and Plumber apps must be at the top of the project directory.
+
+When you create a deployment for a Python app in a subfolder, Publisher picks the folder to deploy from by reading the app's imports: an app inside a package is deployed from the folder that holds the package. It asks only when more than one folder would work and a parent folder holds a dependency file, such as `requirements.txt`, that the app's own folder lacks. It fills in the entrypoint and `files` to match.
+
 #### title
 
 Title for this content. If specified, it must be a single line containing between 3 and 1000 characters.

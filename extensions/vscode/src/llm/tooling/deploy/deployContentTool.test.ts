@@ -1,5 +1,6 @@
 // Copyright (C) 2026 by Posit Software, PBC.
 
+import * as path from "path";
 import { describe, expect, test, vi, beforeEach } from "vitest";
 import { CancellationToken, LanguageModelToolInvocationOptions } from "vscode";
 import { ContentType } from "src/api/types/configurations";
@@ -32,6 +33,18 @@ vi.mock("src/inspect", () => ({
       },
     },
   ]),
+}));
+// By default the project root and app object stay as detected.
+vi.mock("src/inspect/deployTarget", () => ({
+  resolveDeployTarget: vi.fn(
+    (result: { projectDir: string; configuration: object }) => ({
+      status: "ok",
+      result,
+    }),
+  ),
+}));
+vi.mock("./interpreterPaths", () => ({
+  selectedInterpreterPaths: vi.fn(() => ({ pythonPath: "/usr/bin/python3" })),
 }));
 vi.mock("src/toml", () => ({
   writeConfigToFile: vi.fn(() => ({ configurationName: "app-ABCD" })),
@@ -166,6 +179,7 @@ describe("DeployContentTool", () => {
       projectDir: expect.stringMatching(/[\\/]project$/),
       entrypoint: "app.py",
       relativeDir: "project",
+      pythonPath: "/usr/bin/python3",
     });
     expect(writeConfigToFile).toHaveBeenCalledWith(
       "app-ABCD",
@@ -499,5 +513,95 @@ describe("DeployContentTool", () => {
     const data = parse(res);
     expect(data.status).toBe("failed");
     expect(data.error).toContain("boom");
+  });
+
+  test("writes to the project root and entrypoint resolveDeployTarget picks", async () => {
+    const { resolveDeployTarget } = await import("src/inspect/deployTarget");
+    const { writeConfigToFile, createDeploymentRecord } =
+      await import("src/toml");
+    (
+      resolveDeployTarget as unknown as ReturnType<typeof vi.fn>
+    ).mockReturnValueOnce({
+      status: "ok",
+      result: {
+        projectDir: "repo",
+        configuration: {
+          type: ContentType.PYTHON_FASTAPI,
+          entrypoint: "zendesk_mcp/server.py",
+          entrypointObjectRef: "zendesk_mcp.server:app",
+          title: "zendesk_mcp",
+          files: ["/zendesk_mcp", "/requirements.txt"],
+          validate: true,
+        },
+      },
+    });
+    const tool = makeTool({
+      credential: {
+        name: "prod",
+        url: "https://c",
+        serverType: ServerType.CONNECT,
+      },
+      deployOutcome: { status: "canceled" },
+    });
+
+    await tool.invoke(
+      opts({
+        directory: "repo/zendesk_mcp",
+        entrypoint: "app.py",
+        credentialName: "prod",
+        projectDir: "repo",
+      }),
+      {} as CancellationToken,
+    );
+
+    expect(resolveDeployTarget).toHaveBeenCalledWith(
+      // The tool's directory input in the platform's form.
+      expect.objectContaining({ projectDir: path.join("repo", "zendesk_mcp") }),
+      "/root",
+      {
+        projectDir: "repo",
+        entrypointObject: undefined,
+        pythonPath: "/usr/bin/python3",
+      },
+    );
+    expect(writeConfigToFile).toHaveBeenCalledWith(
+      "app-ABCD",
+      "repo",
+      "/root",
+      expect.objectContaining({
+        entrypointObjectRef: "zendesk_mcp.server:app",
+      }),
+    );
+    expect(createDeploymentRecord).toHaveBeenCalledWith(
+      expect.objectContaining({ projectDir: "repo" }),
+    );
+  });
+
+  test("passes on a request for the app object", async () => {
+    const { resolveDeployTarget } = await import("src/inspect/deployTarget");
+    const { writeConfigToFile } = await import("src/toml");
+    const needsObject = {
+      status: "needs-entrypoint-object",
+      message: "Pass entrypointObject explicitly.",
+      candidates: ["public", "admin"],
+    };
+    (
+      resolveDeployTarget as unknown as ReturnType<typeof vi.fn>
+    ).mockReturnValueOnce(needsObject);
+    const tool = makeTool({
+      credential: {
+        name: "prod",
+        url: "https://c",
+        serverType: ServerType.CONNECT,
+      },
+    });
+
+    const res = await tool.invoke(
+      opts({ directory: ".", entrypoint: "app.py", credentialName: "prod" }),
+      {} as CancellationToken,
+    );
+
+    expect(parse(res)).toEqual(needsObject);
+    expect(writeConfigToFile).not.toHaveBeenCalled();
   });
 });

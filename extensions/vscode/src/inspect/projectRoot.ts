@@ -1,0 +1,308 @@
+// Copyright (C) 2026 by Posit Software, PBC.
+
+// Choosing the project root (the bundle root) for a Python entrypoint that is
+// not at the top level of the workspace. Connect runs import-based Python
+// content from the bundle root with only that folder on `sys.path`, so the
+// root decides which of the entrypoint's imports resolve. See
+// listProjectRootCandidates.
+
+import * as fs from "fs/promises";
+import * as path from "path";
+import { ContentType } from "src/api/types/configurations";
+import {
+  fileToModule,
+  isFileBasedPythonType,
+  isImportBasedPythonType,
+} from "src/api/types/entrypoint";
+import { ancestorDirs } from "src/utils/entrypointPaths";
+
+/**
+ * Whether content of this type can be deployed from a project root above its
+ * entrypoint's folder. R Shiny and Plumber must sit at the bundle root, and
+ * documents and projects are documented as root-only.
+ */
+export function canMoveProjectRoot(type: ContentType): boolean {
+  return isImportBasedPythonType(type) || isFileBasedPythonType(type);
+}
+
+// Dependency files listed for each candidate root.
+const ROOT_DEPENDENCY_FILES = [
+  "requirements.txt",
+  "pyproject.toml",
+  "uv.lock",
+  "renv.lock",
+];
+
+export type PythonImports = {
+  // First part of each absolute import: `import a.b` and `from a.b import c`
+  // both give `a`.
+  absolute: string[];
+  // Each relative import, with its level (the number of leading dots) and
+  // the module after the dots, which may be empty.
+  relative: { level: number; module: string }[];
+};
+
+const IMPORT_RE = /^\s*import\s+(.+)$/;
+const FROM_IMPORT_RE = /^\s*from\s+(\.*)\s*([A-Za-z_][\w.]*)?\s+import\b/;
+const DOTTED_NAME_RE = /^[A-Za-z_][\w.]*$/;
+
+// The names in an import list (`a, b as c`), without aliases.
+function importedNames(list: string): string[] {
+  return list
+    .replace(/\\/g, "")
+    .split(",")
+    .map((part) => part.trim().split(/\s+/)[0] ?? "")
+    .filter((name) => DOTTED_NAME_RE.test(name));
+}
+
+/**
+ * Find the import statements in Python source, at any indentation. This is a
+ * line-based scan that skips comments and reads only the first line of a
+ * statement. It doesn't track strings, so an import written inside a
+ * docstring counts: the result only suggests a project root.
+ */
+export function parsePythonImports(content: string): PythonImports {
+  const absolute = new Set<string>();
+  const relative: { level: number; module: string }[] = [];
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.replace(/#.*$/, "");
+
+    const from = FROM_IMPORT_RE.exec(line);
+    if (from) {
+      const dots = from[1] ?? "";
+      const moduleName = from[2] ?? "";
+      if (dots.length > 0) {
+        relative.push({ level: dots.length, module: moduleName });
+      } else if (moduleName) {
+        absolute.add(moduleName.split(".")[0]!);
+      }
+      continue;
+    }
+    const imp = IMPORT_RE.exec(line);
+    if (imp) {
+      for (const name of importedNames(imp[1]!)) {
+        absolute.add(name.split(".")[0]!);
+      }
+    }
+  }
+  return { absolute: [...absolute], relative };
+}
+
+export type ProjectRootCandidate = {
+  // Workspace-relative folder, with forward slashes; "." is the workspace
+  // root.
+  relDir: string;
+  // The entrypoint's path relative to this folder, with forward slashes.
+  entrypointPath: string;
+  // The dependency files (ROOT_DEPENDENCY_FILES) in this folder.
+  dependencyFiles: string[];
+  // Imports in the entrypoint that would not resolve from this root, written
+  // as in the source (`helpers`, `..utils`).
+  brokenImports: string[];
+};
+
+export type ProjectRootChoice = {
+  // Deepest first: the entrypoint's own folder, then each parent, ending
+  // with the workspace root.
+  candidates: ProjectRootCandidate[];
+  // The relDir to preselect.
+  preselected: string;
+  // The roots worth asking about, nearest first: the preselected root, then
+  // each parent that doesn't break an import and holds a dependency file the
+  // folders below it lack. With one option, there is nothing to ask.
+  options: ProjectRootCandidate[];
+};
+
+// Names in a folder that an absolute import could resolve to: subfolders and
+// `.py` files, without the extension.
+async function importableNames(absDir: string): Promise<Set<string>> {
+  const names = new Set<string>();
+  let entries;
+  try {
+    entries = await fs.readdir(absDir, { withFileTypes: true });
+  } catch {
+    return names;
+  }
+  for (const entry of entries) {
+    if (entry.name.startsWith(".") || entry.name === "__pycache__") {
+      continue;
+    }
+    let isDir = entry.isDirectory();
+    if (entry.isSymbolicLink()) {
+      try {
+        isDir = (await fs.stat(path.join(absDir, entry.name))).isDirectory();
+      } catch {
+        continue;
+      }
+    }
+    if (isDir) {
+      names.add(entry.name);
+    } else if (entry.name.endsWith(".py")) {
+      names.add(entry.name.slice(0, -3));
+    }
+  }
+  return names;
+}
+
+async function isFile(absPath: string): Promise<boolean> {
+  try {
+    return (await fs.stat(absPath)).isFile();
+  } catch {
+    return false;
+  }
+}
+
+async function existingFiles(absDir: string, names: string[]) {
+  const found: string[] = [];
+  for (const name of names) {
+    if (await isFile(path.join(absDir, name))) {
+      found.push(name);
+    }
+  }
+  return found;
+}
+
+/**
+ * List the folders that could serve as the project root for an entrypoint,
+ * and pick one to preselect.
+ *
+ * The candidates are the entrypoint's own folder, each parent folder, and the
+ * workspace root, deepest first. For Flask, FastAPI, Dash, Shiny and
+ * Gradio, a parent is left out when the entrypoint's path from it can't be
+ * written as a module name. Each one lists its dependency files and the
+ * entrypoint's imports that would break if it were the root:
+ *
+ * - An absolute import is local when some candidate folder contains a folder
+ *   or `.py` file of that name. A local import breaks at a root that doesn't
+ *   contain it, since only the root is on `sys.path`. Streamlit also puts the
+ *   script's own folder on `sys.path`, so for Streamlit an import found next
+ *   to the entrypoint never breaks. A folder on the entrypoint's own path
+ *   counts only if it has an `__init__.py`, so `examples/streamlit/app.py`
+ *   importing `streamlit` is not taken as importing its own folder.
+ * - A relative import with N dots needs the root to be at least N levels above
+ *   the entrypoint's folder.
+ *
+ * The preselected root is the nearest one at which no import breaks. With no
+ * local or relative imports, that is the entrypoint's own folder. If every
+ * candidate breaks some import, it is the entrypoint's own folder too.
+ *
+ * Only some roots are worth asking about. A root that breaks an import gives
+ * an app that won't start, and a parent with no new dependency file only adds
+ * files to the bundle. So the options are the preselected root and, above it,
+ * each root that breaks nothing and holds a dependency file that the roots
+ * below it lack.
+ *
+ * @param workspaceRoot Absolute path of the workspace root.
+ * @param relEntrypoint The entrypoint's path relative to the workspace root.
+ */
+export async function listProjectRootCandidates(
+  workspaceRoot: string,
+  relEntrypoint: string,
+  type: ContentType,
+): Promise<ProjectRootChoice> {
+  const relPosix = relEntrypoint.split(path.sep).join("/");
+  const entryDir = path.posix.dirname(relPosix);
+  const dirs = ancestorDirs(entryDir);
+
+  let content = "";
+  try {
+    content = await fs.readFile(path.join(workspaceRoot, relPosix), "utf-8");
+  } catch {
+    // Without the source there are no import signals.
+  }
+  const imports = parsePythonImports(content);
+
+  const namesByDir = new Map<string, Set<string>>();
+  for (const dir of dirs) {
+    namesByDir.set(dir, await importableNames(path.join(workspaceRoot, dir)));
+  }
+  // A folder on the entrypoint's own path that shares its name with an
+  // import is often a coincidence: `examples/streamlit/app.py` imports the
+  // `streamlit` package, not its own folder. Count such a folder as the
+  // imported package only when it has an `__init__.py`.
+  for (let i = 1; i < dirs.length; i++) {
+    const childDir = dirs[i - 1]!;
+    const child = path.posix.basename(childDir);
+    if (
+      imports.absolute.includes(child) &&
+      !(await isFile(path.join(workspaceRoot, childDir, "__init__.py")))
+    ) {
+      namesByDir.get(dirs[i]!)?.delete(child);
+    }
+  }
+  const entryNames = namesByDir.get(entryDir) ?? new Set<string>();
+  const ownModule = path.posix.basename(relPosix, ".py");
+  const localImports = imports.absolute.filter(
+    (name) =>
+      name !== ownModule && dirs.some((dir) => namesByDir.get(dir)?.has(name)),
+  );
+  const streamlit = type === ContentType.PYTHON_STREAMLIT;
+
+  const candidates: ProjectRootCandidate[] = [];
+  for (const [levelsUp, dir] of dirs.entries()) {
+    const names = namesByDir.get(dir) ?? new Set<string>();
+    const brokenImports: string[] = [];
+    for (const name of localImports) {
+      if (!names.has(name) && !(streamlit && entryNames.has(name))) {
+        brokenImports.push(name);
+      }
+    }
+    for (const rel of imports.relative) {
+      if (levelsUp < rel.level) {
+        brokenImports.push(".".repeat(rel.level) + rel.module);
+      }
+    }
+    const entrypointPath = path.posix.relative(dir, relPosix);
+    // Connect imports the entrypoint as a module from a parent root, so leave
+    // out a parent the path can't be written from (a folder name contains a
+    // dot or a space).
+    if (
+      levelsUp > 0 &&
+      isImportBasedPythonType(type) &&
+      fileToModule(entrypointPath) === undefined
+    ) {
+      continue;
+    }
+    candidates.push({
+      relDir: dir,
+      entrypointPath,
+      dependencyFiles: await existingFiles(
+        path.join(workspaceRoot, dir),
+        ROOT_DEPENDENCY_FILES,
+      ),
+      brokenImports,
+    });
+  }
+
+  const usable = candidates.find((c) => c.brokenImports.length === 0);
+  const preselected = usable?.relDir ?? entryDir;
+  return {
+    candidates,
+    preselected,
+    options: rootOptions(candidates, preselected),
+  };
+}
+
+function rootOptions(
+  candidates: ProjectRootCandidate[],
+  preselected: string,
+): ProjectRootCandidate[] {
+  const start = candidates.findIndex((c) => c.relDir === preselected);
+  if (start < 0) {
+    return [];
+  }
+  // Dependency files already available from a nearer option.
+  const seen = new Set<string>();
+  const options: ProjectRootCandidate[] = [];
+  for (const candidate of candidates.slice(start)) {
+    if (options.length && candidate.brokenImports.length) {
+      continue;
+    }
+    const adds = candidate.dependencyFiles.some((file) => !seen.has(file));
+    if (options.length === 0 || adds) {
+      options.push(candidate);
+      candidate.dependencyFiles.forEach((file) => seen.add(file));
+    }
+  }
+  return options;
+}
