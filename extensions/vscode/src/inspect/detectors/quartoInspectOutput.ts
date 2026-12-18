@@ -38,6 +38,8 @@ interface FileInformation {
   // directory of the page being rendered, which is where Quarto resolves
   // them, even for an include inside an included file.
   includeMap?: { source: string; target: string }[];
+  // Every code cell, those in included files too
+  codeCells?: { language?: string }[];
   metadata?: {
     resource_files?: string[];
     // Unexpanded globs, a string or a list; Quarto expands them only when
@@ -219,6 +221,20 @@ export class QuartoInspectOutput {
           : path.resolve(pageDir, target),
       );
     });
+  }
+
+  /**
+   * Languages of the documents' code cells. A knitr document can run
+   * `{python}` cells through reticulate, which `engines` doesn't show.
+   */
+  codeCellLanguages(): Set<string> {
+    return new Set(
+      this.documents().flatMap(({ info }) =>
+        (info.codeCells ?? []).flatMap((cell) =>
+          cell.language ? [cell.language.toLowerCase()] : [],
+        ),
+      ),
+    );
   }
 
   /**

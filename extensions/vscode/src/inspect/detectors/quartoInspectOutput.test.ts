@@ -69,3 +69,24 @@ describe("QuartoInspectOutput.fileAssetsDir", () => {
     expect(result).toBe(path.join("/project", "subdir", "report_files"));
   });
 });
+
+describe("QuartoInspectOutput.codeCellLanguages", () => {
+  // Quarto lists the cells of an included file with the including page's,
+  // naming the file they came from
+  test("reports the languages of every document's cells, included ones too", () => {
+    const output = makeOutput({
+      engines: ["knitr"],
+      fileInformation: {
+        "page.qmd": {
+          codeCells: [
+            { file: "page.qmd", language: "r", source: "1\n" },
+            { file: "_py.qmd", language: "python", source: "print(1)\n" },
+          ],
+        },
+        "other.qmd": { codeCells: [{ language: "R", source: "2\n" }] },
+        "plain.qmd": {},
+      },
+    });
+    expect([...output.codeCellLanguages()].sort()).toEqual(["python", "r"]);
+  });
+});

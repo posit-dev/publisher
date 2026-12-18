@@ -325,9 +325,8 @@ export class QuartoDetector implements ContentTypeDetector {
       cfg.type = ContentType.QUARTO_SHINY;
     }
 
-    // Which files are needed and which engines render them come from
-    // `quarto inspect` alone: Quarto knows what it will render and how, so we
-    // don't read the documents to second-guess it.
+    // Which files are needed, which engines render them and which languages
+    // their code cells use come from `quarto inspect`
     cfg.files = await this.collectProjectFiles(baseDir, cfg, renderedOutputs);
 
     // Quarto doesn't report what documents merely reference, such as images
@@ -349,6 +348,13 @@ export class QuartoDetector implements ContentTypeDetector {
       if (!engines.includes("knitr")) {
         engines.push("knitr");
       }
+    }
+    // A knitr document can run `{python}` cells through reticulate: that
+    // needs Python, though not the jupyter engine
+    if (
+      renderedOutputs.some((output) => output.codeCellLanguages().has("python"))
+    ) {
+      cfg.python = {};
     }
     engines.sort();
 
