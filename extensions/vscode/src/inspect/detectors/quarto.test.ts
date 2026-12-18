@@ -1144,6 +1144,38 @@ read.csv("data.csv")
       const files = configs[0]?.files ?? [];
       expect(files.filter((f) => f.includes(".."))).toEqual([]);
       expect(files.filter((f) => f.includes("julia-engine"))).toEqual([]);
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    // posts/ is deployed on its own, though it belongs to the project above it
+    test("deploying a directory inside a project takes only that directory's files", async () => {
+      const postsDir = inProject("posts");
+      const configs = await detector.inferType(postsDir, "q.qmd");
+      // The page alone: the project isn't the one being deployed
+      expect(inspectedPaths()).toEqual([inProject("posts/q.qmd")]);
+      expect(configs[0]?.quarto?.engines).toEqual(["markdown"]);
+      expect(configs[0]?.r).toBeUndefined();
+      expect(configs[0]?.files).toEqual(
+        expect.arrayContaining([
+          "/q.qmd",
+          "/extra.bin",
+          "/data.csv",
+          "/parts/_sub.qmd",
+          "/_leaf.qmd",
+        ]),
+      );
+      expect(
+        (configs[0]?.files ?? []).filter(
+          (f) => f.includes("..") || f.includes("julia-engine"),
+        ),
+      ).toEqual([]);
+      // The page includes /includes/_shared.qmd, which can't be deployed
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining(
+          `not deploying ${inProject("includes/_shared.qmd")}`,
+        ),
+      );
     });
 
     test("resolves a document's resource_files against the document's directory", async () => {

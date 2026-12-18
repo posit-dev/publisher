@@ -41,6 +41,9 @@ const quartoSuffixesLower = quartoSuffixes.map((s) => s.toLowerCase());
 // inspected once, whether it succeeds or fails
 type InspectCache = Map<string, Promise<QuartoInspectOutput>>;
 
+// How many `quarto inspect` processes to run at once
+const maxConcurrentInspects = 4;
+
 // Quarto may report a path with a differently cased drive letter
 function inspectCacheKey(inspectPath: string): string {
   const key = path.resolve(inspectPath);
@@ -255,17 +258,27 @@ export class QuartoDetector implements ContentTypeDetector {
       : inspectOutput;
 
     // Quarto expands a document's own `resources:` globs only when that
-    // document is inspected
+    // document is inspected. Each inspection is a Quarto process, so run only
+    // a few at a time.
     const outputs = [projectOutput];
-    for (const doc of projectOutput.documentsDeclaringResources()) {
-      const docOutput = await this.quartoInspectOptional(
-        baseDir,
-        doc,
-        cache,
-        "files matched by its `resources:` are not included",
+    const docs = projectOutput.documentsDeclaringResources();
+    for (let i = 0; i < docs.length; i += maxConcurrentInspects) {
+      const docOutputs = await Promise.all(
+        docs
+          .slice(i, i + maxConcurrentInspects)
+          .map((doc) =>
+            this.quartoInspectOptional(
+              baseDir,
+              doc,
+              cache,
+              "files matched by its `resources:` are not included",
+            ),
+          ),
       );
-      if (docOutput) {
-        outputs.push(docOutput);
+      for (const docOutput of docOutputs) {
+        if (docOutput) {
+          outputs.push(docOutput);
+        }
       }
     }
     return outputs;
@@ -411,16 +424,29 @@ export class QuartoDetector implements ContentTypeDetector {
     inspectOutputs: QuartoInspectOutput[],
   ): Promise<string[]> {
     const files: string[] = [];
-    const requiredFiles = inspectOutputs.flatMap((output) =>
-      output.projectRequiredFiles(),
+    const requiredFiles = new Set(
+      inspectOutputs.flatMap((output) => output.projectRequiredFiles()),
+    );
+    // Files the documents themselves name, rather than Quarto's own
+    const referencedFiles = new Set(
+      inspectOutputs.flatMap((output) => [
+        ...output.includeFiles(),
+        ...output.fileInfoResources(),
+      ]),
     );
     for (const file of requiredFiles) {
       // Quarto lists some of its own files, such as the extensions it ships
       // with, by absolute path. Only files in the project can be bundled.
       if (!isInside(baseDir, file)) {
-        logger.debug(
-          `[quarto] skipping file outside the project directory: ${file}`,
-        );
+        if (referencedFiles.has(file)) {
+          logger.warn(
+            `[quarto] not deploying ${file}, which a document includes or lists in resource_files: it is outside ${baseDir}`,
+          );
+        } else {
+          logger.debug(
+            `[quarto] skipping file outside the project directory: ${file}`,
+          );
+        }
         continue;
       }
 
