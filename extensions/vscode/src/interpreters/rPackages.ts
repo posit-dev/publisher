@@ -352,7 +352,10 @@ export async function installRenv(
   }
   install.packages("renv", lib = lib)
   if (!requireNamespace("renv", quietly = TRUE)) {
-    stop("renv could not be loaded after installation")
+    stop(sprintf(
+      "could not install renv from %s. Install renv yourself, or add an renv.lock file to the project.",
+      paste(getOption("repos"), collapse = ", ")
+    ))
   }
   invisible()
 })()`;
