@@ -480,3 +480,81 @@ describe("Positron tilde expansion", () => {
     expect(result?.rPath).toBe(path.join(os.homedir(), "opt/R/bin/R"));
   });
 });
+
+describe("getPositronRPackageManager", () => {
+  const rPath = path.resolve(path.sep, "opt", "R 4.4", "bin", "R");
+  const otherRPath = path.resolve(path.sep, "opt", "R 4.3", "bin", "R");
+
+  beforeEach(() => {
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>).acquirePositronApi;
+  });
+
+  function rSession(runtimePath: string, packageManager?: object) {
+    return {
+      runtimeMetadata: { languageId: "r", runtimePath },
+      ...(packageManager
+        ? { getPackageManager: () => packageManager }
+        : undefined),
+    };
+  }
+
+  async function importWithSessions(sessions: unknown[] | Error) {
+    (globalThis as Record<string, unknown>).acquirePositronApi = () => ({
+      runtime: {
+        getActiveSessions: () =>
+          sessions instanceof Error
+            ? Promise.reject(sessions)
+            : Promise.resolve(sessions),
+      },
+    });
+    const mod = await import("./vscode");
+    return mod.getPositronRPackageManager;
+  }
+
+  test("returns undefined outside Positron", async () => {
+    const { getPositronRPackageManager } = await import("./vscode");
+    expect(await getPositronRPackageManager(rPath)).toBeUndefined();
+  });
+
+  test("returns the package manager of the session using the same R", async () => {
+    const pm = { name: "matching" };
+    const getPM = await importWithSessions([
+      {
+        runtimeMetadata: { languageId: "python", runtimePath: rPath },
+        getPackageManager: () => ({ name: "python" }),
+      },
+      rSession(otherRPath, { name: "other" }),
+      rSession(rPath, pm),
+    ]);
+    expect(await getPM(rPath)).toBe(pm);
+  });
+
+  test("returns undefined when no session uses the same R", async () => {
+    const getPM = await importWithSessions([
+      rSession(otherRPath, { name: "other" }),
+    ]);
+    expect(await getPM(rPath)).toBeUndefined();
+  });
+
+  test("returns undefined when the session has no package manager", async () => {
+    const getPM = await importWithSessions([rSession(rPath)]);
+    expect(await getPM(rPath)).toBeUndefined();
+  });
+
+  test("returns undefined when getActiveSessions fails", async () => {
+    const getPM = await importWithSessions(new Error("boom"));
+    expect(await getPM(rPath)).toBeUndefined();
+  });
+
+  test("matches a session whose runtime path starts with ~", async () => {
+    const pm = { name: "home" };
+    const getPM = await importWithSessions([rSession("~/opt/R/bin/R", pm)]);
+    expect(await getPM(path.join(os.homedir(), "opt", "R", "bin", "R"))).toBe(
+      pm,
+    );
+  });
+});
