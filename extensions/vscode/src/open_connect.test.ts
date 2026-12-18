@@ -62,8 +62,8 @@ const MANIFEST = JSON.stringify({
 
 const HTML_CONFIG = `"$schema" = "https://cdn.posit.co/publisher/schemas/posit-publishing-schema-v3.json"\ntype = "html"\nentrypoint = "index.html"\n`;
 
-const recordToml = (server: string, id?: string) =>
-  `"$schema" = "https://cdn.posit.co/publisher/schemas/posit-publishing-record-schema-v3.json"\nserver_url = "${server}"\n${id ? `id = "${id}"\n` : ""}configuration_name = "mine"\n`;
+const recordToml = (server: string, id?: string, bundleId?: string) =>
+  `"$schema" = "https://cdn.posit.co/publisher/schemas/posit-publishing-record-schema-v3.json"\nserver_url = "${server}"\n${id ? `id = "${id}"\n` : ""}${bundleId ? `bundle_id = "${bundleId}"\n` : ""}configuration_name = "mine"\n`;
 
 async function makeBundle(
   files: Record<string, string | { content: string; mode: number }>,
@@ -207,6 +207,58 @@ describe("handleConnectUri", () => {
       "edited",
     );
     expect(commands.executeCommand).toHaveBeenCalledTimes(2);
+  });
+
+  describe("a folder of an older bundle of the content", () => {
+    const older = (recordBundleId: string) => {
+      const dir = folder("connect_example_com", "1");
+      const deployments = path.join(publishDir(dir), "deployments");
+      fs.mkdirSync(deployments, { recursive: true });
+      fs.writeFileSync(
+        path.join(deployments, "mine.toml"),
+        recordToml(SERVER, GUID, recordBundleId),
+      );
+      fs.writeFileSync(path.join(dir, "scratch.txt"), "local");
+      mockContentDetails.mockResolvedValue({
+        data: { guid: GUID, bundle_id: "2", title: "t", name: "n" },
+      });
+      return dir;
+    };
+
+    test("whose record produced the active bundle is renamed to it and opened without downloading", async () => {
+      const dir = older("2");
+
+      await open();
+
+      expect(fs.existsSync(dir)).toBe(false);
+      expect(
+        fs.readFileSync(
+          path.join(folder(undefined, "2"), "scratch.txt"),
+          "utf-8",
+        ),
+      ).toBe("local");
+      expect(mockDownloadBundle).not.toHaveBeenCalled();
+      expect(commands.executeCommand).toHaveBeenCalledWith(
+        "vscode.openFolder",
+        { fsPath: folder(undefined, "2") },
+        { forceReuseWindow: true, forceNewWindow: false },
+      );
+    });
+
+    test("whose record did not produce the active bundle is left alone and the bundle is downloaded", async () => {
+      const dir = older("1");
+
+      await open();
+
+      expect(fs.existsSync(path.join(dir, "scratch.txt"))).toBe(true);
+      expect(mockDownloadBundle).toHaveBeenCalledOnce();
+      expect(fs.existsSync(path.join(folder(undefined, "2"), "app.py"))).toBe(
+        true,
+      );
+      expect(
+        fs.existsSync(path.join(folder(undefined, "2"), "scratch.txt")),
+      ).toBe(false);
+    });
   });
 
   test("concurrent first opens of the same content both open the one folder and leave no staging folder", async () => {

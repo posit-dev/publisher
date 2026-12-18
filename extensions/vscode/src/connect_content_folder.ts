@@ -23,7 +23,10 @@ import {
   ContentType,
   isConfigurationError,
 } from "./api/types/configurations";
-import { isContentRecordError } from "./api/types/contentRecords";
+import {
+  AllContentRecordTypes,
+  isContentRecordError,
+} from "./api/types/contentRecords";
 import { FileAction } from "./api/types/files";
 import { contentTypeFromAppMode } from "./bundler/appMode";
 import { Manifest } from "./bundler/types";
@@ -64,7 +67,9 @@ export function normalizeServerUrl(value: string): string {
  * downloaded and prepared in a sibling staging folder which is renamed into
  * place only once complete, so a failure never leaves a half-made project.
  * The project's deployment record targets the existing content, so deploying
- * from the folder updates it.
+ * from the folder updates it. Deploying records the new bundle in the folder it
+ * came from, so when the active bundle's folder is missing, the sibling folder
+ * whose record produced that bundle is renamed to it, keeping its local files.
  */
 export async function prepareConnectContentFolder(
   storageDir: string,
@@ -129,6 +134,22 @@ export async function prepareConnectContentFolder(
     return dir;
   }
 
+  const deployedDir = await findFolderDeployingBundle(
+    serverDir,
+    content,
+    credential,
+  );
+  if (deployedDir) {
+    try {
+      await fs.rename(deployedDir, dir);
+      logger.info(`Renamed Connect content folder ${deployedDir} to ${dir}`);
+      return dir;
+    } catch (error) {
+      logger.warn(`Unable to rename ${deployedDir} to ${dir}: ${error}`);
+      return deployedDir;
+    }
+  }
+
   // Downloading and extracting can take a while, and nothing else is visible
   // until the folder opens.
   return window.withProgress(
@@ -164,6 +185,43 @@ export async function prepareConnectContentFolder(
   );
 }
 
+// A sibling folder of this content whose deployment record says it published
+// the content's active bundle.
+async function findFolderDeployingBundle(
+  serverDir: string,
+  content: ContentDetailsDTO,
+  credential: Credential,
+): Promise<string | undefined> {
+  const names = await fs.readdir(serverDir).catch(() => []);
+  for (const name of names.filter((n) => n.startsWith(`${content.guid}__`))) {
+    const candidate = path.join(serverDir, name);
+    const deployments = await loadAllDeployments(".", candidate);
+    if (
+      deployments.some(
+        (d) =>
+          targetsContent(d, content, credential) &&
+          "bundleId" in d &&
+          d.bundleId === content.bundle_id,
+      )
+    ) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+function targetsContent(
+  record: AllContentRecordTypes,
+  content: ContentDetailsDTO,
+  credential: Credential,
+) {
+  return (
+    !isContentRecordError(record) &&
+    record.id === content.guid &&
+    sameServerURL(record.serverUrl, credential.url)
+  );
+}
+
 // Leave the freshly extracted project with exactly one deployment record, the
 // one targeting the content on the credential's server: a bundled matching
 // record is kept, otherwise a new one is created (and a configuration if
@@ -175,11 +233,8 @@ async function ensureDeploymentRecord(
   files: string[],
 ) {
   const deployments = await loadAllDeployments(".", dir);
-  const matching = deployments.find(
-    (d) =>
-      !isContentRecordError(d) &&
-      d.id === content.guid &&
-      sameServerURL(d.serverUrl, credential.url),
+  const matching = deployments.find((d) =>
+    targetsContent(d, content, credential),
   );
   await Promise.all(
     deployments
