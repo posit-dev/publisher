@@ -39,7 +39,7 @@ const quartoSuffixesLower = quartoSuffixes.map((s) => s.toLowerCase());
 // `quarto inspect` results by path, shared across the entrypoints of one
 // inferType call so that a project inspected for each of its pages is
 // inspected once
-type InspectCache = Map<string, Promise<QuartoInspectOutput>>;
+type InspectCache = Map<string, QuartoInspectOutput>;
 
 function isQuartoShiny(metadata: {
   runtime?: string;
@@ -63,6 +63,14 @@ function isQuartoShiny(metadata: {
 // VS Code lowercases the drive letter that Quarto may report in uppercase
 function isSamePath(a: string, b: string): boolean {
   return path.relative(a, b) === "";
+}
+
+// Whether a path is dir itself or inside it, by the same rules as isSamePath
+function isInside(dir: string, file: string): boolean {
+  const rel = path.relative(dir, file);
+  return (
+    rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+  );
 }
 
 function isQuartoYaml(entrypointBase: string): boolean {
@@ -166,58 +174,51 @@ export class QuartoDetector implements ContentTypeDetector {
     return configs;
   }
 
-  private quartoInspect(
+  private async quartoInspect(
+    baseDir: string,
     inspectPath: string,
     cache: InspectCache,
   ): Promise<QuartoInspectOutput> {
-    const key = path.resolve(inspectPath);
+    // Quarto may report a path with a differently cased drive letter
+    let key = path.resolve(inspectPath);
+    if (process.platform === "win32") {
+      key = key.toLowerCase();
+    }
     let output = cache.get(key);
     if (!output) {
-      output = (async () => {
-        const quarto = await resolveQuartoBinary();
-        const { stdout } = await execFileAsync(
-          quarto,
-          ["inspect", inspectPath],
-          { timeout: 30_000 },
-        );
-        return new QuartoInspectOutput(stdout);
-      })();
+      const quarto = await resolveQuartoBinary();
+      const { stdout } = await execFileAsync(quarto, ["inspect", inspectPath], {
+        timeout: 30_000,
+      });
+      output = new QuartoInspectOutput(stdout, baseDir);
       cache.set(key, output);
     }
     return output;
   }
 
   /**
-   * Inspect everything Connect renders for this entrypoint. The inspection
-   * of the entrypoint comes first; more are added where it falls short.
+   * Inspect everything Connect renders for this entrypoint, which for a page
+   * of a project is the whole project.
    */
   private async inspectRenderedContent(
     baseDir: string,
-    inspectPath: string,
     inspectOutput: QuartoInspectOutput,
     cache: InspectCache,
   ): Promise<QuartoInspectOutput[]> {
-    const outputs = [inspectOutput];
-
-    // Connect renders the whole project when a page of it is the entrypoint,
-    // but inspecting a page reports only that page's engines and includes
-    let projectOutput = inspectOutput;
+    // Inspecting a page reports only that page's engines and includes
     const projectDir = inspectOutput.projectDir;
-    if (
-      inspectOutput.isFileInProject &&
+    const projectOutput =
+      inspectOutput.isInProject &&
       projectDir !== undefined &&
       isSamePath(projectDir, baseDir)
-    ) {
-      projectOutput = await this.quartoInspect(baseDir, cache);
-      outputs.push(projectOutput);
-    }
+        ? await this.quartoInspect(baseDir, baseDir, cache)
+        : inspectOutput;
 
     // Quarto expands a document's own `resources:` globs only when that
     // document is inspected
+    const outputs = [projectOutput];
     for (const doc of projectOutput.documentsDeclaringResources()) {
-      if (!isSamePath(doc, inspectPath)) {
-        outputs.push(await this.quartoInspect(doc, cache));
-      }
+      outputs.push(await this.quartoInspect(baseDir, doc, cache));
     }
     return outputs;
   }
@@ -230,10 +231,9 @@ export class QuartoDetector implements ContentTypeDetector {
     let inspectOutput: QuartoInspectOutput;
     let renderedOutputs: QuartoInspectOutput[];
     try {
-      inspectOutput = await this.quartoInspect(inspectPath, cache);
+      inspectOutput = await this.quartoInspect(baseDir, inspectPath, cache);
       renderedOutputs = await this.inspectRenderedContent(
         baseDir,
-        inspectPath,
         inspectOutput,
         cache,
       );
@@ -356,44 +356,34 @@ export class QuartoDetector implements ContentTypeDetector {
     cfg: PartialConfig,
     inspectOutputs: QuartoInspectOutput[],
   ): Promise<string[]> {
-    // Quarto can report the same file more than once, e.g. as a `resources:`
-    // match and in a document's `resource_files`, or in more than one output
-    const projectFiles = new Set<string>();
-
+    const files: string[] = [];
     const requiredFiles = inspectOutputs.flatMap((output) =>
       output.projectRequiredFiles(),
     );
-    for (const inputFile of requiredFiles) {
-      const relPath = path
-        .relative(baseDir, path.resolve(baseDir, inputFile))
-        .split(path.sep)
-        .join("/");
-
+    for (const file of requiredFiles) {
       // Quarto lists some of its own files, such as the extensions it ships
       // with, by absolute path. Only files in the project can be bundled.
-      if (
-        relPath === ".." ||
-        relPath.startsWith("../") ||
-        path.isAbsolute(relPath)
-      ) {
+      if (!isInside(baseDir, file)) {
         logger.debug(
-          `[quarto] skipping file outside the project directory: ${inputFile}`,
+          `[quarto] skipping file outside the project directory: ${file}`,
         );
         continue;
       }
 
+      const relPath = path.relative(baseDir, file).split(path.sep).join("/");
       // Skip files within _extensions directory (handled separately)
       if (relPath.startsWith("_extensions")) {
         continue;
       }
-      projectFiles.add(`/${relPath}`);
+      files.push(`/${relPath}`);
     }
 
-    const files = [...projectFiles];
     await this.includeSpecialYmlFiles(baseDir, files, cfg);
     await this.includeExtensionsDir(baseDir, files);
 
-    return files;
+    // Quarto can report the same file more than once, e.g. as a `resources:`
+    // match and in a document's `resource_files`, or in more than one output
+    return [...new Set(files)];
   }
 
   private async includeSpecialYmlFiles(
@@ -405,9 +395,7 @@ export class QuartoDetector implements ContentTypeDetector {
       const filePath = path.join(baseDir, filename);
       try {
         await fs.access(filePath);
-        if (!files.includes(`/${filename}`)) {
-          files.push(`/${filename}`);
-        }
+        files.push(`/${filename}`);
         // Update entrypoint to keep the original _quarto.* file
         if (cfg.entrypoint === ".") {
           cfg.entrypoint = filename;

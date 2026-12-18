@@ -23,7 +23,7 @@ function makeOutput(
     files: { input: [], configResources: [] },
     ...overrides,
   };
-  return new QuartoInspectOutput(JSON.stringify(base));
+  return new QuartoInspectOutput(JSON.stringify(base), path.join("/project"));
 }
 
 describe("QuartoInspectOutput.fileAssetsDir", () => {
