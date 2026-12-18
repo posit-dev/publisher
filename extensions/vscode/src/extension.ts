@@ -27,10 +27,10 @@ import { verifyCertificates } from "./settings";
 import { copySystemInfoCommand } from "src/commands";
 import { registerLLMTooling } from "./llm";
 import {
-  clearConnectContentBundleForUri,
-  registerConnectContentFileSystem,
-} from "./connect_content_fs";
-import { handleConnectUri, promptOpenConnectContent } from "./open_connect";
+  handleConnectUri,
+  openConnectContentWorkspace,
+  promptOpenConnectContent,
+} from "./open_connect";
 
 const STATE_CONTEXT = "posit.publish.state";
 
@@ -141,7 +141,10 @@ function initializeExtension(context: ExtensionContext) {
       commands.executeCommand(Commands.Logs.Focus);
     }),
     commands.registerCommand(Commands.OpenConnectContent, () =>
-      promptOpenConnectContent(),
+      promptOpenConnectContent(
+        context.globalStorageUri.fsPath,
+        publisherStateReady,
+      ),
     ),
     commands.registerCommand(Commands.HomeView.CopySystemInfo, () =>
       copySystemInfoCommand(context),
@@ -158,13 +161,6 @@ function initializeExtension(context: ExtensionContext) {
   );
 
   context.subscriptions.push(new PublisherAuthProvider(state));
-  context.subscriptions.push(
-    workspace.onDidChangeWorkspaceFolders((event) => {
-      event.removed.forEach((folder) => {
-        clearConnectContentBundleForUri(folder.uri);
-      });
-    }),
-  );
 
   // Register LLM Tools under /llm
   registerLLMTooling(context, state, homeViewProvider);
@@ -180,15 +176,21 @@ export function activate(context: ExtensionContext) {
     quartoExtensionLookup: getQuartoExtensionPath,
   });
   context.subscriptions.push(
-    registerConnectContentFileSystem(publisherStateReady),
-  );
-  context.subscriptions.push(
     window.registerUriHandler({
       handleUri(uri: Uri) {
         logger.info(`Handling URI: ${uri.toString()}`);
-        handleConnectUri(uri);
+        handleConnectUri(
+          uri,
+          context.globalStorageUri.fsPath,
+          publisherStateReady,
+        );
       },
     }),
+  );
+
+  openConnectContentWorkspace(
+    context.globalStorageUri.fsPath,
+    publisherStateReady,
   );
 
   // Is our workspace trusted?

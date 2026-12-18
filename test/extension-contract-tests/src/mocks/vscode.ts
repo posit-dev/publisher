@@ -237,42 +237,6 @@ export class Position {
   ) {}
 }
 
-// Error factories used by FileSystemProvider implementations. The extension's
-// connect_content_fs.ts (Connect content browser) throws these when remote file
-// operations fail. Each factory creates an Error with a `.code` property matching
-// what VS Code expects for proper error handling in the file explorer UI.
-export const FileSystemError = {
-  FileNotFound: vi.fn((uri?: any) => {
-    const err = new Error("FileNotFound");
-    (err as any).code = "FileNotFound";
-    (err as any).uri = uri;
-    return err;
-  }),
-  FileExists: vi.fn((uri?: any) => {
-    const err = new Error("FileExists");
-    (err as any).code = "FileExists";
-    (err as any).uri = uri;
-    return err;
-  }),
-  FileNotADirectory: vi.fn((uri?: any) => {
-    const err = new Error("FileNotADirectory");
-    (err as any).code = "FileNotADirectory";
-    (err as any).uri = uri;
-    return err;
-  }),
-  FileIsADirectory: vi.fn((uri?: any) => {
-    const err = new Error("FileIsADirectory");
-    (err as any).code = "FileIsADirectory";
-    (err as any).uri = uri;
-    return err;
-  }),
-  NoPermissions: vi.fn((msg?: string) => {
-    const err = new Error(msg ?? "NoPermissions");
-    (err as any).code = "NoPermissions";
-    return err;
-  }),
-};
-
 // ---------------------------------------------------------------------------
 // Namespace: commands
 // ---------------------------------------------------------------------------
@@ -447,17 +411,9 @@ export const workspace = {
   onDidChangeWorkspaceFolders: vi.fn((listener: any) =>
     _onDidChangeWorkspaceFolders.event(listener),
   ),
-  // Returns true (success) by default. Used by open_connect.ts to add a
-  // Connect server's content as a virtual workspace folder.
-  updateWorkspaceFolders: vi.fn((..._args: any[]) => true),
   // Creates a file watcher — the extension watches .posit/publish/*.toml and
   // deployment record files for changes.
   createFileSystemWatcher: vi.fn((..._args: any[]) => mockFileSystemWatcher()),
-  // Registers a virtual filesystem provider. The extension registers one for
-  // the "connect-content" scheme to browse deployed content on Connect.
-  registerFileSystemProvider: vi.fn(
-    (..._args: any[]) => new Disposable(() => {}),
-  ),
   openTextDocument: vi.fn((..._args: any[]) => Promise.resolve({})),
   // Document lifecycle events — the extension uses these to track which
   // documents are open/saved to keep the entrypoint tracker in sync.

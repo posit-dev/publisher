@@ -69,14 +69,10 @@ type _TabGroups = Pick<
 // ---------------------------------------------------------------------------
 // Static method / factory key checks
 // ---------------------------------------------------------------------------
-// Uri and FileSystemError are classes in the real API with static methods.
+// Uri is a class in the real API with static methods.
 // Our mock replicates the static surface as plain objects.
 
 type _Uri = Pick<typeof vscode.Uri, keyof typeof mock.Uri>;
-type _FsError = Pick<
-  typeof vscode.FileSystemError,
-  keyof typeof mock.FileSystemError
->;
 
 // ---------------------------------------------------------------------------
 // Enum member checks
