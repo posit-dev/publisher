@@ -683,45 +683,64 @@ describe("QuartoDetector", () => {
     );
   });
 
-  describe("page of a Quarto project as entrypoint (#3190)", () => {
+  // Fixtures follow what `quarto inspect` 1.11 prints for a website: for a
+  // page, its own engines and fileInformation plus the project's file lists;
+  // for the project directory, every page's.
+  describe("Quarto project content comes from quarto inspect", () => {
     const projectDir = path.join(path.sep, "quarto site");
-    const indexPath = path.join(projectDir, "index.qmd");
-    const rPagePath = path.join(projectDir, "rstuff.qmd");
+    const inProject = (...parts: string[]) => path.join(projectDir, ...parts);
+    const indexPath = inProject("index.qmd");
+    const rPagePath = inProject("rstuff.qmd");
+    const projectFiles = {
+      input: [indexPath, rPagePath],
+      resources: [] as string[],
+      config: [inProject("_quarto.yml")],
+      configResources: [] as string[],
+    };
 
-    // Mirrors `quarto inspect index.qmd` for a file inside a website project:
-    // top-level `engines` covers only that file, `project` covers the site.
-    function pageInspectOutput(projectEngines: string[]): string {
+    function pageOutput(overrides: Record<string, unknown> = {}): string {
       return JSON.stringify({
-        quarto: { version: "1.8.25" },
+        quarto: { version: "1.11.9" },
         engines: ["markdown"],
         formats: { html: { metadata: { title: "Home" }, pandoc: {} } },
         resources: [],
-        fileInformation: { [indexPath]: { metadata: {} } },
+        fileInformation: { [indexPath]: { includeMap: [], metadata: {} } },
         project: {
           dir: projectDir,
-          engines: projectEngines,
-          config: {
-            project: { type: "website", "output-dir": "_site" },
-            website: { title: "Quarto Needs R" },
-          },
-          files: {
-            input: [indexPath, rPagePath],
-            resources: [],
-            config: [path.join(projectDir, "_quarto.yml")],
-            configResources: [],
-          },
+          config: { project: { type: "website", "output-dir": "_site" } },
+          files: projectFiles,
         },
+        ...overrides,
       });
     }
 
-    function mockPages(rPageContent: string) {
-      mockReadFile.mockImplementation((filePath: string) =>
-        Promise.resolve(
-          path.basename(filePath) === "rstuff.qmd"
-            ? rPageContent
-            : "Check out the [R page](rstuff.qmd).\n",
-        ),
-      );
+    function projectOutput(overrides: Record<string, unknown> = {}): string {
+      return JSON.stringify({
+        quarto: { version: "1.11.9" },
+        dir: projectDir,
+        engines: ["markdown"],
+        config: { project: { type: "website", "output-dir": "_site" } },
+        files: projectFiles,
+        fileInformation: {
+          "index.qmd": { includeMap: [], metadata: {} },
+          "rstuff.qmd": { includeMap: [], metadata: {} },
+        },
+        ...overrides,
+      });
+    }
+
+    // Answers `quarto inspect <path>` from the given outputs, keyed by path
+    function mockInspect(outputs: Record<string, string>) {
+      mockExecFile.mockImplementation((_cmd: string, args: string[]) => {
+        const stdout = outputs[args[1] ?? ""];
+        return stdout === undefined
+          ? Promise.reject(new Error(`unexpected inspect of ${args[1]}`))
+          : Promise.resolve({ stdout });
+      });
+    }
+
+    function inspectedPaths(): string[] {
+      return mockExecFile.mock.calls.map((args) => String(args[1]?.[1]));
     }
 
     beforeEach(() => {
@@ -731,17 +750,19 @@ describe("QuartoDetector", () => {
           ? Promise.resolve()
           : Promise.reject(new Error("ENOENT")),
       );
+      mockReadFile.mockResolvedValue("# Prose\n");
     });
 
-    test("needs R when another page uses knitr", async () => {
-      mockPages("---\nengine: knitr\n---\n\n```{r}\nsummary(mtcars)\n```\n");
-      mockExecFile.mockResolvedValue({
-        stdout: pageInspectOutput(["markdown", "knitr"]),
+    test("a page as entrypoint gets the engines of the whole project (#3190)", async () => {
+      mockInspect({
+        [indexPath]: pageOutput(),
+        [projectDir]: projectOutput({ engines: ["knitr", "markdown"] }),
       });
 
       const configs = await detector.inferType(projectDir, "index.qmd");
       expect(configs).toHaveLength(1);
       expect(configs[0]?.entrypoint).toBe("index.qmd");
+      expect(configs[0]?.title).toBe("Home");
       expect(configs[0]?.r).toEqual({});
       expect(configs[0]?.python).toBeUndefined();
       expect(configs[0]?.quarto?.engines).toEqual(["knitr", "markdown"]);
@@ -750,81 +771,11 @@ describe("QuartoDetector", () => {
       );
     });
 
-    test("scans every page for code chunks when quarto under-reports engines", async () => {
-      mockPages("```{python}\nimport pandas\n```\n");
-      mockExecFile.mockResolvedValue({
-        stdout: pageInspectOutput(["markdown"]),
-      });
-
-      const configs = await detector.inferType(projectDir, "index.qmd");
-      expect(configs[0]?.python).toEqual({});
-      expect(configs[0]?.r).toBeUndefined();
-      expect(configs[0]?.quarto?.engines).toEqual(["jupyter", "markdown"]);
-    });
-
-    test("_quarto.yml entrypoint scans every page for code chunks", async () => {
-      mockPages("```{r}\nsummary(mtcars)\n```\n");
-      mockExecFile.mockResolvedValue({
-        stdout: makeInspectOutput({
-          engines: ["markdown"],
-          files: { input: [indexPath, rPagePath], configResources: [] },
-        }),
-      });
-
-      const configs = await detector.inferType(projectDir, "_quarto.yml");
-      expect(configs[0]?.r).toEqual({});
-      expect(configs[0]?.quarto?.engines).toEqual(["knitr", "markdown"]);
-    });
-
-    test("scans files pulled in with include shortcodes for code chunks", async () => {
-      mockReadFile.mockImplementation((filePath: string) =>
-        Promise.resolve(
-          path.basename(filePath) === "_analysis.qmd"
-            ? "```{r}\nsummary(mtcars)\n```\n"
-            : "{{< include _analysis.qmd >}}\n",
-        ),
-      );
-      mockExecFile.mockResolvedValue({
-        stdout: pageInspectOutput(["markdown"]),
-      });
-
-      const configs = await detector.inferType(projectDir, "index.qmd");
-      expect(configs[0]?.files).toContain("/_analysis.qmd");
-      expect(configs[0]?.r).toEqual({});
-      expect(configs[0]?.quarto?.engines).toEqual(["knitr", "markdown"]);
-    });
-
-    test.each([
-      ["an R kernel", "ir", "R", undefined],
-      ["a Python kernel", "python3", "python", {}],
-    ])(
-      "a notebook page with %s needs Python only for Python",
-      async (_label, kernelName, language, expectedPython) => {
-        const notebookPath = path.join(projectDir, "analysis.ipynb");
-        const notebook = JSON.stringify({
-          metadata: { kernelspec: { name: kernelName, language } },
-          cells: [],
-        });
-        mockReadFile.mockImplementation((filePath: string) =>
-          Promise.resolve(
-            path.basename(filePath) === "analysis.ipynb"
-              ? notebook
-              : "Just prose.\n",
-          ),
-        );
-        const inspect = JSON.parse(pageInspectOutput(["markdown"]));
-        inspect.project.files.input = [indexPath, notebookPath];
-        mockExecFile.mockResolvedValue({ stdout: JSON.stringify(inspect) });
-
-        const configs = await detector.inferType(projectDir, "index.qmd");
-        expect(configs[0]?.python).toEqual(expectedPython);
-      },
-    );
-
-    test("markdown-only project needs neither R nor Python", async () => {
-      mockPages("Just prose.\n");
-      mockExecFile.mockResolvedValue({
-        stdout: pageInspectOutput(["markdown"]),
+    test("takes engines from quarto, not from reading the documents", async () => {
+      mockReadFile.mockResolvedValue("```{r}\nsummary(mtcars)\n```\n");
+      mockInspect({
+        [indexPath]: pageOutput(),
+        [projectDir]: projectOutput(),
       });
 
       const configs = await detector.inferType(projectDir, "index.qmd");
@@ -832,37 +783,111 @@ describe("QuartoDetector", () => {
       expect(configs[0]?.python).toBeUndefined();
       expect(configs[0]?.quarto?.engines).toEqual(["markdown"]);
     });
-  });
 
-  describe("project files from quarto inspect", () => {
-    const projectDir = path.join(path.sep, "quarto site");
-    const inProject = (...parts: string[]) => path.join(projectDir, ...parts);
+    test("inspects the project once for all of its pages", async () => {
+      mockInspect({
+        [indexPath]: pageOutput(),
+        [rPagePath]: pageOutput({ engines: ["knitr"] }),
+        [projectDir]: projectOutput({ engines: ["knitr", "markdown"] }),
+      });
 
-    beforeEach(() => {
-      setupGlobDir(["index.qmd"]);
-      mockAccess.mockRejectedValue(new Error("ENOENT"));
-      mockReadFile.mockResolvedValue("# Prose\n");
+      const configs = await detector.inferType(projectDir);
+      expect(configs.map((c) => c.entrypoint).sort()).toEqual([
+        "index.qmd",
+        "rstuff.qmd",
+      ]);
+      expect(inspectedPaths().filter((p) => p === projectDir)).toHaveLength(1);
     });
 
-    test("includes files matched by `resources:` in the project and the document", async () => {
-      mockExecFile.mockResolvedValue({
-        stdout: makeInspectOutput({
-          files: {
-            input: [inProject("index.qmd")],
-            resources: [inProject("assets", "a.txt")],
-            configResources: [],
+    test("a document outside a project is inspected on its own", async () => {
+      const docDir = path.join(path.sep, "my docs");
+      const docPath = path.join(docDir, "doc.qmd");
+      setupGlobDir(["doc.qmd"]);
+      mockAccess.mockRejectedValue(new Error("ENOENT"));
+      mockInspect({
+        [docPath]: JSON.stringify({
+          quarto: { version: "1.11.9" },
+          engines: ["knitr"],
+          resources: [],
+          fileInformation: { [docPath]: { includeMap: [], metadata: {} } },
+          project: { dir: docDir, files: { input: [] } },
+        }),
+      });
+
+      const configs = await detector.inferType(docDir, "doc.qmd");
+      expect(inspectedPaths()).toEqual([docPath]);
+      expect(configs[0]?.r).toEqual({});
+    });
+
+    test("includes files pulled in with include shortcodes, resolved from the page (#4536)", async () => {
+      // posts/q.qmd includes parts/_sub.qmd, which includes _leaf.qmd and
+      // /_shared.qmd; Quarto resolves all of them from posts/
+      const postPath = inProject("posts", "q.qmd");
+      mockInspect({
+        [projectDir]: projectOutput({
+          files: { ...projectFiles, input: [indexPath, postPath] },
+          fileInformation: {
+            "index.qmd": { includeMap: [], metadata: {} },
+            [path.join("posts", "q.qmd")]: {
+              includeMap: [
+                { source: postPath, target: "parts/_sub.qmd" },
+                { source: "parts/_sub.qmd", target: "_leaf.qmd" },
+                { source: "parts/_sub.qmd", target: "/_shared.qmd" },
+              ],
+              metadata: {},
+            },
           },
-          resources: [inProject("downloads", "report.pdf")],
+        }),
+      });
+
+      const configs = await detector.inferType(projectDir, "_quarto.yml");
+      const files = configs[0]?.files ?? [];
+      expect(files).toEqual(
+        expect.arrayContaining([
+          "/posts/parts/_sub.qmd",
+          "/posts/_leaf.qmd",
+          "/_shared.qmd",
+        ]),
+      );
+      expect(files).not.toContain("/posts/parts/_leaf.qmd");
+    });
+
+    test("includes files matched by `resources:` in the project and in pages (#4536)", async () => {
+      // Quarto expands a page's own `resources:` only when inspecting it
+      const postPath = inProject("posts", "page.qmd");
+      mockInspect({
+        [projectDir]: projectOutput({
+          files: {
+            ...projectFiles,
+            input: [indexPath, postPath],
+            resources: [inProject("assets", "a.txt")],
+          },
+          fileInformation: {
+            "index.qmd": { includeMap: [], metadata: {} },
+            [path.join("posts", "page.qmd")]: {
+              includeMap: [],
+              metadata: { resources: ["extra.bin"] },
+            },
+          },
+        }),
+        [postPath]: pageOutput({
+          resources: [path.join("posts", "extra.bin")],
+          fileInformation: {
+            [postPath]: {
+              includeMap: [],
+              metadata: { resources: ["extra.bin"] },
+            },
+          },
         }),
       });
 
       const configs = await detector.inferType(projectDir, "_quarto.yml");
       expect(configs[0]?.files).toEqual(
-        expect.arrayContaining(["/assets/a.txt", "/downloads/report.pdf"]),
+        expect.arrayContaining(["/assets/a.txt", "/posts/extra.bin"]),
       );
     });
 
-    test("skips files outside the project, such as extensions bundled with Quarto", async () => {
+    test("skips files outside the project, such as extensions bundled with Quarto (#4537)", async () => {
       const bundledExtension = path.join(
         path.sep,
         "opt",
@@ -874,10 +899,10 @@ describe("QuartoDetector", () => {
         "julia-engine",
         "julia-engine.js",
       );
-      mockExecFile.mockResolvedValue({
-        stdout: makeInspectOutput({
+      mockInspect({
+        [projectDir]: projectOutput({
           files: {
-            input: [inProject("index.qmd")],
+            ...projectFiles,
             configResources: [bundledExtension, inProject("styles.css")],
           },
         }),
@@ -891,14 +916,11 @@ describe("QuartoDetector", () => {
     });
 
     test("resolves a document's resource_files against the document's directory", async () => {
-      mockExecFile.mockResolvedValue({
-        stdout: makeInspectOutput({
-          files: {
-            input: [inProject("posts", "page.qmd")],
-            configResources: [],
-          },
+      mockInspect({
+        [projectDir]: projectOutput({
           fileInformation: {
-            [inProject("posts", "page.qmd")]: {
+            [path.join("posts", "page.qmd")]: {
+              includeMap: [],
               metadata: { resource_files: ["data.csv"] },
             },
           },
@@ -912,24 +934,23 @@ describe("QuartoDetector", () => {
     });
 
     test("lists a file once even when quarto reports it more than once", async () => {
-      mockExecFile.mockResolvedValue({
-        stdout: makeInspectOutput({
-          files: {
-            input: [inProject("index.qmd")],
-            resources: [inProject("data", "x.csv")],
-            configResources: [],
-          },
+      mockInspect({
+        [indexPath]: pageOutput(),
+        [projectDir]: projectOutput({
+          files: { ...projectFiles, resources: [inProject("data", "x.csv")] },
           fileInformation: {
-            [inProject("index.qmd")]: {
+            "index.qmd": {
+              includeMap: [],
               metadata: { resource_files: ["data/x.csv"] },
             },
           },
         }),
       });
 
-      const configs = await detector.inferType(projectDir, "_quarto.yml");
+      const configs = await detector.inferType(projectDir, "index.qmd");
       const files = configs[0]?.files ?? [];
       expect(files.filter((f) => f === "/data/x.csv")).toHaveLength(1);
+      expect(files.filter((f) => f === "/index.qmd")).toHaveLength(1);
     });
   });
 
