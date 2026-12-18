@@ -1,1 +1,3 @@
-flask
+# Tools for working on the repo. The app lists its own dependencies in
+# app/requirements.txt.
+pytest
