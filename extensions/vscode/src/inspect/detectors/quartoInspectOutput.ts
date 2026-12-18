@@ -135,7 +135,7 @@ export class QuartoInspectOutput {
 
   /**
    * Whether what was inspected belongs to a project with a _quarto.yml.
-   * Quarto 1.11 reports no config files for a document outside any project.
+   * Quarto reports no config files for a document outside any project.
    */
   get isInProject(): boolean {
     return (this.projectFiles.config ?? []).length > 0;
