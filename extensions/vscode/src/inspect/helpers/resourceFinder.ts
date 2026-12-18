@@ -541,14 +541,16 @@ async function processIncludes(
   visited: Set<string>,
   resourceMap: Set<string>,
 ): Promise<void> {
-  includeShortcodeRe.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = includeShortcodeRe.exec(line)) !== null) {
-    const target = match[1] ?? match[2] ?? match[3];
-    if (!target || isWebURL(target)) {
-      continue;
-    }
-    const added = await addResource(
+  // Collect every target before awaiting: scanning an included file reuses
+  // the global regex, which would reset its position within this line.
+  // Escaped shortcodes ({{{< include >}}}) and examples in code blocks also
+  // match, which is harmless since only files that exist are added.
+  const targets = [...line.matchAll(includeShortcodeRe)]
+    .map((match) => match[1] ?? match[2] ?? match[3])
+    .filter((target): target is string => !!target && !isWebURL(target));
+
+  for (const target of targets) {
+    const absPath = await addResource(
       baseDir,
       inputDir,
       target,
@@ -556,10 +558,9 @@ async function processIncludes(
       visited,
       resourceMap,
     );
-    if (!added) {
+    if (!absPath) {
       continue;
     }
-    const absPath = path.join(baseDir, added);
     const ext = path.extname(absPath).toLowerCase();
     if (markdownExtensions.has(ext) && !visited.has(absPath)) {
       visited.add(absPath);
@@ -571,7 +572,7 @@ async function processIncludes(
 // ---- Resource validation and addition ----
 
 // Adds a referenced file to the resource map if it exists inside the project.
-// Returns its project-relative path, or undefined if it was skipped.
+// Returns its absolute path, or undefined if it was skipped.
 async function addResource(
   baseDir: string,
   inputDir: string,
@@ -632,7 +633,7 @@ async function addResource(
     visited.add(absPath);
     await discoverResources(baseDir, absPath, visited, resourceMap);
   }
-  return relToBase;
+  return absPath;
 }
 
 // ---- YAML resource_files parsing ----

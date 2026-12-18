@@ -36,6 +36,9 @@ export const defaultQuartoVersion = "1.7.34";
 const quartoSuffixes = [".qmd", ".Rmd", ".ipynb", ".R", ".py", ".jl", ".md"];
 const quartoSuffixesLower = quartoSuffixes.map((s) => s.toLowerCase());
 
+// Extensions of files whose content `{{< include >}}` can pull into a page
+const markdownExtensions = new Set([".md", ".rmd", ".qmd"]);
+
 function isQuartoShiny(metadata: {
   runtime?: string;
   server?: unknown;
@@ -211,10 +214,19 @@ export class QuartoDetector implements ContentTypeDetector {
       cfg.type = ContentType.QUARTO_SHINY;
     }
 
+    // Include project files
+    cfg.files = await this.collectProjectFiles(baseDir, cfg, inspectOutput);
+
+    // Discover linked resources (images, stylesheets, included files, etc.)
+    const discoveredAssets = await findLinkedResources(baseDir, cfg.files);
+    cfg.files.push(...discoveredAssets);
+
     // Detect language needs from code chunks, in case `quarto inspect`
     // under-reports engines (e.g. knitr isn't installed where quarto looks).
     // Scan every input that gets rendered: for a file in a Quarto project,
-    // that's the whole project, not just the selected file.
+    // that's the whole project, not just the selected file. Files pulled in
+    // with `{{< include >}}` render as part of their page, so scan those too;
+    // Quarto doesn't list them as inputs because their names start with `_`.
     const scanPaths = new Set<string>();
     if (inspectPath !== baseDir) {
       scanPaths.add(path.resolve(inspectPath));
@@ -228,6 +240,11 @@ export class QuartoDetector implements ContentTypeDetector {
     const documents = [...scanPaths].filter(
       (p) => !p.toLowerCase().endsWith(".ipynb"),
     );
+    for (const asset of discoveredAssets) {
+      if (markdownExtensions.has(path.extname(asset).toLowerCase())) {
+        documents.push(path.join(baseDir, asset));
+      }
+    }
     const langs = await this.detectLanguagesInFiles(documents);
     const needR = langs.needsR;
     const needPython = langs.needsPython || notebooks.length > 0;
@@ -251,13 +268,6 @@ export class QuartoDetector implements ContentTypeDetector {
       version: inspectOutput.version,
       engines,
     };
-
-    // Include project files
-    cfg.files = await this.collectProjectFiles(baseDir, cfg, inspectOutput);
-
-    // Discover linked resources (images, stylesheets, etc.)
-    const discoveredAssets = await findLinkedResources(baseDir, cfg.files);
-    cfg.files.push(...discoveredAssets);
 
     // Include static alternative for non-Shiny content
     if (cfg.type !== ContentType.QUARTO_SHINY) {
@@ -306,7 +316,9 @@ export class QuartoDetector implements ContentTypeDetector {
     cfg: PartialConfig,
     inspectOutput: QuartoInspectOutput,
   ): Promise<string[]> {
-    const files: string[] = [];
+    // Quarto can report the same file more than once, e.g. as a `resources:`
+    // match and in a document's `resource_files`
+    const projectFiles = new Set<string>();
 
     for (const inputFile of inspectOutput.projectRequiredFiles()) {
       const relPath = path
@@ -331,11 +343,10 @@ export class QuartoDetector implements ContentTypeDetector {
       if (relPath.startsWith("_extensions")) {
         continue;
       }
-      if (!files.includes(`/${relPath}`)) {
-        files.push(`/${relPath}`);
-      }
+      projectFiles.add(`/${relPath}`);
     }
 
+    const files = [...projectFiles];
     await this.includeSpecialYmlFiles(baseDir, files, cfg);
     await this.includeExtensionsDir(baseDir, files);
 
@@ -351,7 +362,9 @@ export class QuartoDetector implements ContentTypeDetector {
       const filePath = path.join(baseDir, filename);
       try {
         await fs.access(filePath);
-        files.push(`/${filename}`);
+        if (!files.includes(`/${filename}`)) {
+          files.push(`/${filename}`);
+        }
         // Update entrypoint to keep the original _quarto.* file
         if (cfg.entrypoint === ".") {
           cfg.entrypoint = filename;

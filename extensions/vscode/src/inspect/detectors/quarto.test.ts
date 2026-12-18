@@ -776,6 +776,24 @@ describe("QuartoDetector", () => {
       expect(configs[0]?.quarto?.engines).toEqual(["knitr", "markdown"]);
     });
 
+    test("scans files pulled in with include shortcodes for code chunks", async () => {
+      mockReadFile.mockImplementation((filePath: string) =>
+        Promise.resolve(
+          path.basename(filePath) === "_analysis.qmd"
+            ? "```{r}\nsummary(mtcars)\n```\n"
+            : "{{< include _analysis.qmd >}}\n",
+        ),
+      );
+      mockExecFile.mockResolvedValue({
+        stdout: pageInspectOutput(["markdown"]),
+      });
+
+      const configs = await detector.inferType(projectDir, "index.qmd");
+      expect(configs[0]?.files).toContain("/_analysis.qmd");
+      expect(configs[0]?.r).toEqual({});
+      expect(configs[0]?.quarto?.engines).toEqual(["knitr", "markdown"]);
+    });
+
     test("markdown-only project needs neither R nor Python", async () => {
       mockPages("Just prose.\n");
       mockExecFile.mockResolvedValue({
