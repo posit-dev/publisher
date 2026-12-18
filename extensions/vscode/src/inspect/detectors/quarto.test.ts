@@ -966,6 +966,8 @@ resource_files:
       expect(configs[0]?.entrypoint).toBe("index.qmd");
       expect(configs[0]?.title).toBe("Home");
       expect(configs[0]?.r).toEqual({});
+      // reticulate.qmd's {python} cells
+      expect(configs[0]?.python).toEqual({});
       expect(configs[0]?.quarto?.engines).toEqual(["knitr", "markdown"]);
       expect(configs[0]?.files).toEqual(
         expect.arrayContaining([
@@ -979,13 +981,12 @@ resource_files:
     });
 
     // reticulate.qmd runs a {python} chunk through reticulate, which Quarto
-    // reports as the knitr engine alone. When #3081 is fixed, this should
-    // expect `python` to be configured.
-    test("a knitr page with {python} chunks doesn't get Python yet (#3081)", async () => {
+    // reports as the knitr engine alone
+    test("a knitr page with {python} chunks gets Python but not jupyter (#3081)", async () => {
       const configs = await detector.inferType(projectDir, "reticulate.qmd");
       expect(configs[0]?.r).toEqual({});
+      expect(configs[0]?.python).toEqual({});
       expect(configs[0]?.quarto?.engines).toEqual(["knitr", "markdown"]);
-      expect(configs[0]?.python).toBeUndefined();
     });
 
     test("inspects each path once for all of the project's pages", async () => {
