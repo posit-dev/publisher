@@ -17,7 +17,7 @@
     "minimatch": ">=9.0.7"
   },
   "devDependencies": {
-    "@tsconfig/node22": "^22.0.7",
+    "@tsconfig/node22": "^22.0.8",
     "@vue/devtools-api": "^8.2.1",
     "@types/node": "^22.0.0",
     "@types/vscode-webview": "^1.57.5",
@@ -26,11 +26,11 @@
     "@vscode/webview-ui-toolkit": "^1.4.0",
     "@vue/test-utils": "^2.6.0",
     "@vue/tsconfig": "^0.9.1",
-    "jsdom": "^31.0.1",
-    "sass-embedded": "^1.108.2",
+    "jsdom": "^31.2.0",
+    "sass-embedded": "^1.109.0",
     "typescript": "^7.0.2",
-    "vite": "^8.4.1",
+    "vite": "^8.4.2",
     "vitest": "^5.0.1",
-    "vue-tsc": "^3.3.14"
+    "vue-tsc": "^3.4.1"
   }
 }
