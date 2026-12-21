@@ -11,9 +11,9 @@
     "@posit-dev/connect-cloud-api": "*"
   },
   "devDependencies": {
-    "@posit-dev/positron": "^0.2.15",
+    "@posit-dev/positron": "^0.2.16",
     "@types/vscode": "1.105.0",
-    "js-yaml": "^5.5.0",
+    "js-yaml": "^5.6.0",
     "typescript": "^7.0.2",
     "vitest": "^5.0.1"
   }
