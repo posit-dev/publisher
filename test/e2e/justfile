@@ -257,6 +257,10 @@ install-positron-extension service="release":
 check-positron-extension:
     ../scripts/check-positron-extension.sh
 
+# Collect container output and logs from a Workbench container, even if it exited
+collect-workbench-logs service="release":
+    ../scripts/collect-workbench-logs.sh "{{ service }}"
+
 # Extract Positron logs from Workbench container
 extract-positron-logs service="release":
     ../scripts/extract-positron-logs.sh "{{ service }}"

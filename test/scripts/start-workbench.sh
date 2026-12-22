@@ -43,7 +43,7 @@ done
 if [ $attempts -eq $MAX_ATTEMPTS ]; then
     echo ""
     echo "⚠️ Timed out waiting for container to become healthy"
-    echo "Check container logs with: docker logs publisher-e2e.workbench-$SERVICE"
+    echo "Collect container logs with: just collect-workbench-logs $SERVICE"
     exit 1
 fi
 echo ""
