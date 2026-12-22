@@ -90,3 +90,28 @@ describe("QuartoInspectOutput.codeCellLanguages", () => {
     expect([...output.codeCellLanguages()].sort()).toEqual(["python", "r"]);
   });
 });
+
+describe("QuartoInspectOutput.documentsDeclaringResources", () => {
+  // Quarto leaves `resources:` in a document's metadata as written: a string
+  // for one glob, a list for several
+  test("finds documents with `resources:` as a string or a non-empty list", () => {
+    const projectDir = path.join(path.sep, "my project");
+    const output = makeOutput({
+      dir: projectDir,
+      fileInformation: {
+        "one.qmd": { metadata: { resources: "data.bin" } },
+        "many.qmd": { metadata: { resources: ["a.bin", "b/*.txt"] } },
+        "empty.qmd": { metadata: { resources: [] } },
+        "blank.qmd": { metadata: { resources: "" } },
+        "none.qmd": { metadata: { title: "None" } },
+        "nometa.qmd": {},
+      },
+    });
+    expect(output.documentsDeclaringResources().sort()).toEqual(
+      [
+        path.join(projectDir, "many.qmd"),
+        path.join(projectDir, "one.qmd"),
+      ].sort(),
+    );
+  });
+});

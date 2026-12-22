@@ -1008,6 +1008,72 @@ resource_files:
       );
     });
 
+    test("inspects pages for their `resources:` at most four at a time", async () => {
+      const siteDir = path.join(path.sep, "many pages");
+      const inSite = (relPath: string) =>
+        path.join(siteDir, ...relPath.split("/"));
+      // Nine pages each with their own `resources:`: batches of 4, 4 and 1
+      const names = Array.from({ length: 9 }, (_, i) => `page${i}`);
+      const disk = new Map([
+        [inSite("_quarto.yml"), "project:\n  type: website\n"],
+      ]);
+      const pages: Record<string, PageInspect> = {};
+      for (const name of names) {
+        disk.set(
+          inSite(`${name}.qmd`),
+          `---\ntitle: "${name}"\nresources: ${name}.bin\n---\n`,
+        );
+        disk.set(inSite(`${name}.bin`), "x\n");
+        pages[`${name}.qmd`] = {
+          engines: ["markdown"],
+          resources: [`${name}.bin`],
+          info: {
+            includeMap: [],
+            codeCells: [],
+            metadata: { title: name, resources: `${name}.bin` },
+          },
+        };
+      }
+      mockDisk(disk);
+      const outputs = websiteInspectOutputs({
+        dir: siteDir,
+        engines: ["markdown"],
+        projectConfig: { type: "website" },
+        files: {
+          input: names.map((name) => inSite(`${name}.qmd`)),
+          resources: [],
+          config: [inSite("_quarto.yml")],
+          configResources: [],
+        },
+        pages,
+      });
+
+      // Each inspection takes a turn of the event loop, so ones started
+      // together overlap
+      let inFlight = 0;
+      let maxInFlight = 0;
+      mockExecFile.mockImplementation(async (_cmd: string, args: string[]) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setImmediate(resolve));
+        inFlight--;
+        const stdout = outputs[args[1] ?? ""];
+        if (stdout === undefined) {
+          throw new Error(`unexpected inspect of ${args[1]}`);
+        }
+        return { stdout };
+      });
+
+      const configs = await detector.inferType(siteDir, "_quarto.yml");
+      expect(maxInFlight).toBe(4);
+      expect(inspectedPaths().sort()).toEqual(
+        [siteDir, ...names.map((name) => inSite(`${name}.qmd`))].sort(),
+      );
+      expect(configs[0]?.files).toEqual(
+        expect.arrayContaining(names.map((name) => `/${name}.bin`)),
+      );
+    });
+
     // What execFile rejects with when `quarto inspect` runs past its timeout
     function inspectTimeout(inspectPath: string): Error {
       return Object.assign(
