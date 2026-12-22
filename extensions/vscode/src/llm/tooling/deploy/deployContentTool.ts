@@ -21,6 +21,11 @@ import {
 } from "src/toml";
 import { relativeProjectDir } from "src/toml/tomlHelpers";
 import {
+  ancestorDirs,
+  configDeploysFile,
+  toPosix,
+} from "src/utils/entrypointPaths";
+import {
   entrypointFile,
   isConfigurationError,
   isContentRecordError,
@@ -33,6 +38,7 @@ import {
 import {
   AllContentRecordTypes,
   ContentRecordError,
+  ProductType,
   ServerType,
 } from "src/api/types/contentRecords";
 import { newConfigFileNameFromTitle, newDeploymentName } from "src/utils/names";
@@ -65,7 +71,7 @@ export type DeployToolResult =
     }
   | { status: "needs-content-type"; message: string; candidates: string[] }
   | {
-      status: "needs-entrypoint-object";
+      status: "needs-entrypoint-object" | "needs-project-dir";
       message: string;
       candidates: string[];
     }
@@ -73,12 +79,50 @@ export type DeployToolResult =
       status: "success";
       deploymentName: string;
       configurationName: string;
+      // Workspace-relative folder that was deployed and holds the
+      // configuration. It can be a parent of the input `directory`.
+      projectDir: string;
+      warning?: string;
       contentId: string;
       dashboardUrl: string;
       directUrl: string;
       logsUrl: string;
     }
   | { status: "failed"; error: string };
+
+/**
+ * Find the folder that holds an existing configuration for an entrypoint in
+ * `relDir`: that folder, or the nearest parent with a configuration of that
+ * name that deploys the entrypoint. Gives `relDir` when there is none.
+ */
+async function findConfigDir(
+  configName: string,
+  relDir: string,
+  entrypoint: string,
+  root: string,
+): Promise<string> {
+  const own = await loadAllConfigurations(relDir, root);
+  if (own.some((c) => c.configurationName === configName)) {
+    return relDir;
+  }
+  for (const dir of ancestorDirs(relDir).slice(1)) {
+    const configs = await loadAllConfigurations(dir, root);
+    const found = configs.some(
+      (c) =>
+        !isConfigurationError(c) &&
+        c.configurationName === configName &&
+        configDeploysFile(
+          c.configuration,
+          dir,
+          path.posix.join(toPosix(relDir), entrypoint),
+        ),
+    );
+    if (found) {
+      return path.normalize(dir);
+    }
+  }
+  return relDir;
+}
 
 function isValidContentType(value: string): value is ContentType {
   const all: string[] = Object.values(ContentType);
@@ -221,9 +265,15 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
       // Resolve the configuration: reuse an existing one, or create a new one.
       let configName = input.configurationName;
       if (configName) {
+        projectDir ??= await findConfigDir(
+          configName,
+          relDir,
+          entrypoint,
+          root,
+        );
         const existingConfig = await loadConfiguration(
           configName,
-          projectDir ?? relDir,
+          projectDir,
           root,
         );
         if (existingConfig.configuration.productType !== expectedProductType) {
@@ -233,6 +283,7 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
           };
         }
       }
+      let warning: string | undefined;
       if (!configName) {
         const interpreterPaths = await selectedInterpreterPaths();
         const inspections = await inspectProject({
@@ -288,15 +339,17 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
           {
             projectDir,
             entrypointObject: input.entrypointObject,
+            connectCloud: expectedProductType === ProductType.CONNECT_CLOUD,
             ...interpreterPaths,
           },
         );
         if (target.status === "invalid") {
           return { status: "failed", error: target.error };
         }
-        if (target.status === "needs-entrypoint-object") {
+        if (target.status !== "ok") {
           return target;
         }
+        warning = target.warning;
         projectDir = relativeProjectDir(
           path.resolve(root, target.result.projectDir),
           root,
@@ -366,6 +419,8 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
           status: "success",
           deploymentName,
           configurationName: configName,
+          projectDir: deployDir,
+          ...(warning && { warning }),
           contentId: outcome.result.contentId,
           dashboardUrl: outcome.result.dashboardUrl,
           directUrl: outcome.result.directUrl,
@@ -375,7 +430,10 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
       if (outcome.status === "canceled") {
         return { status: "failed", error: "Deployment was canceled." };
       }
-      return { status: "failed", error: outcome.message };
+      return {
+        status: "failed",
+        error: warning ? `${outcome.message} ${warning}` : outcome.message,
+      };
     } catch (error) {
       return {
         status: "failed",

@@ -4,7 +4,8 @@ import * as path from "path";
 import { describe, expect, test, vi, beforeEach } from "vitest";
 import { CancellationToken, LanguageModelToolInvocationOptions } from "vscode";
 import { ContentType } from "src/api/types/configurations";
-import { ServerType } from "src/api/types/contentRecords";
+import { ProductType, ServerType } from "src/api/types/contentRecords";
+import { configurationFactory } from "src/test/unit-test-utils/factories";
 
 vi.mock("vscode", () => ({
   LanguageModelToolResult: class {
@@ -18,6 +19,7 @@ vi.mock("src/workspaces", async (importOriginal) => {
   const actual = await importOriginal<typeof import("src/workspaces")>();
   return { ...actual, path: () => "/root" };
 });
+vi.mock("src/logging");
 vi.mock("src/state", () => ({ PublisherState: class {} }));
 vi.mock("src/views/homeView", () => ({ HomeViewProvider: class {} }));
 vi.mock("src/inspect", () => ({
@@ -561,6 +563,7 @@ describe("DeployContentTool", () => {
       {
         projectDir: "repo",
         entrypointObject: undefined,
+        connectCloud: false,
         pythonPath: "/usr/bin/python3",
       },
     );
@@ -603,5 +606,71 @@ describe("DeployContentTool", () => {
 
     expect(parse(res)).toEqual(needsObject);
     expect(writeConfigToFile).not.toHaveBeenCalled();
+  });
+
+  test("redeploys a configuration found in a parent folder", async () => {
+    const { loadAllConfigurations, loadConfiguration, writeConfigToFile } =
+      await import("src/toml");
+    const config = configurationFactory.build({
+      configurationName: "mine",
+      projectDir: "repo",
+      configuration: {
+        type: ContentType.PYTHON_FASTAPI,
+        entrypoint: "pkg.server:app",
+        productType: ProductType.CONNECT,
+      },
+    });
+    vi.mocked(loadAllConfigurations).mockImplementation((dir) =>
+      Promise.resolve(dir === "repo" ? [config] : []),
+    );
+    vi.mocked(loadConfiguration).mockResolvedValueOnce(config);
+    const tool = makeTool({
+      credential: {
+        name: "prod",
+        url: "https://c",
+        serverType: ServerType.CONNECT,
+      },
+      deployOutcome: { status: "success", result: { contentId: "id" } },
+    });
+
+    const res = await tool.invoke(
+      opts({
+        directory: "repo/pkg",
+        entrypoint: "server.py",
+        credentialName: "prod",
+        configurationName: "mine",
+        deploymentName: "deploy-mine",
+      }),
+      {} as CancellationToken,
+    );
+
+    expect(loadConfiguration).toHaveBeenCalledWith("mine", "repo", "/root");
+    expect(parse(res)).toMatchObject({ status: "success", projectDir: "repo" });
+    expect(writeConfigToFile).not.toHaveBeenCalled();
+  });
+
+  test("reports the target's warning", async () => {
+    const { resolveDeployTarget } = await import("src/inspect/deployTarget");
+    vi.mocked(resolveDeployTarget).mockImplementationOnce((result) =>
+      Promise.resolve({ status: "ok", result, warning: "can't name api" }),
+    );
+    const tool = makeTool({
+      credential: {
+        name: "cloud",
+        url: "",
+        serverType: ServerType.CONNECT_CLOUD,
+      },
+      deployOutcome: { status: "success", result: {} },
+    });
+    const res = await tool.invoke(
+      opts({ directory: ".", entrypoint: "app.py", credentialName: "cloud" }),
+      {} as CancellationToken,
+    );
+    expect(parse(res).warning).toBe("can't name api");
+    expect(resolveDeployTarget).toHaveBeenCalledWith(
+      expect.anything(),
+      "/root",
+      expect.objectContaining({ connectCloud: true }),
+    );
   });
 });

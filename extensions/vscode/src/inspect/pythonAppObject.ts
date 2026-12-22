@@ -11,7 +11,6 @@
 // must be callable. A factory with any other name is not supported: Connect
 // would serve the function itself as the app.
 
-import { execFile } from "child_process";
 import * as path from "path";
 import {
   ConfigurationInspectionResult,
@@ -23,6 +22,7 @@ import {
   isImportBasedPythonType,
   isShinyExpressEntrypoint,
 } from "src/api/types/entrypoint";
+import { runPythonAstScript } from "./helpers/pythonAst";
 
 export type ModuleName = {
   name: string;
@@ -64,8 +64,13 @@ def call_name(value):
 
 def is_main_guard(node):
     t = node.test
-    return (isinstance(t, ast.Compare) and isinstance(t.left, ast.Name)
-            and t.left.id == "__name__")
+    if not (isinstance(t, ast.Compare) and len(t.ops) == 1
+            and isinstance(t.ops[0], ast.Eq)):
+        return False
+    sides = [t.left, t.comparators[0]]
+    return (any(isinstance(s, ast.Name) and s.id == "__name__" for s in sides)
+            and any(isinstance(s, ast.Constant) and s.value == "__main__"
+                    for s in sides))
 
 def required_args(args):
     positional = args.posonlyargs + args.args
@@ -151,33 +156,14 @@ function isModuleName(value: unknown): value is ModuleName {
  * Returns undefined when the names can't be read: no interpreter starts, or
  * the file doesn't parse.
  */
-export function readModuleNames(
+export async function readModuleNames(
   filePath: string,
   pythonPath?: string,
 ): Promise<ModuleName[] | undefined> {
-  return new Promise((resolve) => {
-    execFile(
-      pythonPath || "python3",
-      ["-I", "-c", AST_SCRIPT, filePath],
-      { timeout: 15000, maxBuffer: 10 * 1024 * 1024 },
-      (error, stdout) => {
-        if (error) {
-          resolve(undefined);
-          return;
-        }
-        try {
-          const parsed: unknown = JSON.parse(stdout);
-          if (Array.isArray(parsed) && parsed.every(isModuleName)) {
-            resolve(parsed);
-            return;
-          }
-        } catch {
-          // fall through
-        }
-        resolve(undefined);
-      },
-    );
-  });
+  const parsed = await runPythonAstScript(AST_SCRIPT, filePath, pythonPath);
+  return Array.isArray(parsed) && parsed.every(isModuleName)
+    ? parsed
+    : undefined;
 }
 
 // Calls that construct an app, by content type. A pattern matches a call's
@@ -237,8 +223,10 @@ export type ChosenAppObject = {
   object: string;
   // Connect would find this object unaided (rule 1 or 2).
   isDefault: boolean;
-  // The object is a `create_app`/`make_app` factory Connect calls unaided.
-  factory: boolean;
+  // Name only the module in the entrypoint and let Connect find the object:
+  // it is a `create_app`/`make_app` factory, which Connect calls only when it
+  // finds it unaided, or the module's names couldn't be read.
+  moduleOnly: boolean;
 };
 
 export type AppObjectChoice =
@@ -253,11 +241,12 @@ export type AppObjectChoice =
       factoryProblem?: string;
     };
 
-// What Connect looks for when the module's names can't be read.
+// When the module's names can't be read, leave the search to Connect. `app` is
+// the first name it tries, but the module may use another.
 const ASSUMED_DEFAULT: ChosenAppObject = {
   object: "app",
   isDefault: true,
-  factory: false,
+  moduleOnly: true,
 };
 
 /**
@@ -275,7 +264,7 @@ const ASSUMED_DEFAULT: ChosenAppObject = {
  * 4. Exactly one strong candidate is picked without asking.
  * 5. Otherwise the user picks: strong candidates first, then weak ones.
  *
- * When the names couldn't be read, assumes `app`, as Connect would.
+ * When the names couldn't be read, leaves it to Connect to find the app.
  */
 export function chooseAppObject(
   type: ContentType,
@@ -294,7 +283,7 @@ export function chooseAppObject(
     if (byName.has(name)) {
       return {
         kind: "chosen",
-        chosen: { object: name, isDefault: true, factory: false },
+        chosen: { object: name, isDefault: true, moduleOnly: false },
       };
     }
   }
@@ -310,7 +299,7 @@ export function chooseAppObject(
     } else if (!item.requiredArgs) {
       return {
         kind: "chosen",
-        chosen: { object: name, isDefault: true, factory: true },
+        chosen: { object: name, isDefault: true, moduleOnly: true },
       };
     } else {
       factoryProblem = `${name}() takes arguments, and Connect calls it with none.`;
@@ -333,7 +322,7 @@ export function chooseAppObject(
   if (strong.length === 1) {
     return {
       kind: "chosen",
-      chosen: { object: strong[0]!.name, isDefault: false, factory: false },
+      chosen: { object: strong[0]!.name, isDefault: false, moduleOnly: false },
     };
   }
   return {
@@ -402,6 +391,22 @@ export function moduleRefProblem(entrypointPath: string): string | undefined {
   return `Connect can't import ${entrypointPath} as a module, because a folder or file name in its path contains a dot, a colon or a space, so it can only serve an app object named app. Rename the file, or name the app object app.`;
 }
 
+/**
+ * Explain that a Connect Cloud configuration can't name an app object. Its
+ * entrypoint is always a file.
+ *
+ * @param object The object that would be named for Connect, when known.
+ */
+export function cloudAppObjectWarning(
+  entrypointPath: string,
+  object?: string,
+): string {
+  const subject = object
+    ? `the app object ${object} in ${entrypointPath}`
+    : `an app object in ${entrypointPath}`;
+  return `Connect Cloud takes a file as the entrypoint, so the configuration can't name ${subject}. If the app doesn't start, name the app object app.`;
+}
+
 export type EntrypointObjectRefResult =
   { ok: true; ref: string | undefined } | { ok: false; error: string };
 
@@ -413,7 +418,8 @@ export type EntrypointObjectRefResult =
  *   the entrypoint stays the file name (`app.py`), as before.
  * - A factory found unaided after the root moved: the module alone
  *   (`pkg.server`), since naming the function would make Connect serve the
- *   function itself.
+ *   function itself. Likewise when the module's names couldn't be read, so
+ *   that Connect searches for the app.
  * - Otherwise: `module:object`, e.g. `zendesk_mcp.server:app`, with the
  *   object explicit even when Connect would find it unaided.
  *
@@ -437,7 +443,7 @@ export function entrypointObjectRef(
   if (moduleName === undefined) {
     return { ok: false, error: moduleRefProblem(entrypointPath)! };
   }
-  if (chosen.factory) {
+  if (chosen.moduleOnly) {
     return { ok: true, ref: moduleName };
   }
   return { ok: true, ref: `${moduleName}:${chosen.object}` };

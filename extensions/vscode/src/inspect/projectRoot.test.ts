@@ -278,4 +278,136 @@ describe("listProjectRootCandidates", () => {
     expect(choice.preselected).toBe("p");
     expect(choice.options.map((o) => o.relDir)).toEqual(["p"]);
   });
+
+  test("a folder without Python code is not a local import", async () => {
+    writeFiles(tmp, {
+      ".env": "SECRET=1",
+      "redis/conf/redis.conf": "",
+      "api/app.py": "import redis\nfrom fastapi import FastAPI\n",
+    });
+    const choice = await listProjectRootCandidates(
+      tmp,
+      "api/app.py",
+      ContentType.PYTHON_FASTAPI,
+    );
+    expect(choice.preselected).toBe("api");
+    expect(choice.options.map((o) => o.relDir)).toEqual(["api"]);
+  });
+
+  test("a namespace package without __init__.py is a local import", async () => {
+    writeFiles(tmp, {
+      "shared/db/models.py": "",
+      "api/app.py": "from shared.db import models\n",
+    });
+    const choice = await listProjectRootCandidates(
+      tmp,
+      "api/app.py",
+      ContentType.PYTHON_FASTAPI,
+    );
+    expect(choice.preselected).toBe(".");
+    expect(choice.confirmMove).toBe(false);
+  });
+
+  test.each([
+    ["requirements.txt", "Typing-Extensions>=4 # pinned\nplotly[express]\n"],
+    [
+      "pyproject.toml",
+      '[project]\ndependencies = ["typing.extensions", "plotly>=5"]\n',
+    ],
+  ])("a package listed in %s is not a local import", async (file, deps) => {
+    writeFiles(tmp, {
+      "examples/plotly/app.py": "",
+      "examples/typing_extensions/app.py": "",
+      "examples/dash/app.py": "import plotly\nimport typing_extensions\n",
+      [`examples/dash/${file}`]: deps,
+    });
+    const choice = await listProjectRootCandidates(
+      tmp,
+      "examples/dash/app.py",
+      ContentType.PYTHON_DASH,
+    );
+    expect(choice.preselected).toBe("examples/dash");
+    expect(choice.options.map((o) => o.relDir)).toEqual(["examples/dash"]);
+  });
+
+  test("a requirement on a local path stays a local import", async () => {
+    writeFiles(tmp, {
+      "shared/__init__.py": "",
+      "api/app.py": "import shared\n",
+      "api/requirements.txt": "shared @ file:../shared\n-e ../shared\n",
+    });
+    const choice = await listProjectRootCandidates(
+      tmp,
+      "api/app.py",
+      ContentType.PYTHON_FASTAPI,
+    );
+    expect(choice.preselected).toBe(".");
+  });
+
+  test("offers the entrypoint's folder too when it has its own dependency file", async () => {
+    writeFiles(tmp, {
+      "repo/shared.py": "",
+      "repo/api/requirements.txt": "fastapi\n",
+      "repo/api/app.py": "import shared\n",
+    });
+    const choice = await listProjectRootCandidates(
+      tmp,
+      "repo/api/app.py",
+      ContentType.PYTHON_FASTAPI,
+    );
+    expect(choice.preselected).toBe("repo");
+    expect(choice.confirmMove).toBe(true);
+    expect(choice.options.map((o) => o.relDir)).toEqual(["repo/api", "repo"]);
+  });
+
+  test("finds imports after a semicolon", async () => {
+    writeFiles(tmp, {
+      "a/app.py": "import os; import helpers\n",
+      "helpers.py": "",
+    });
+    const choice = await listProjectRootCandidates(
+      tmp,
+      "a/app.py",
+      ContentType.PYTHON_FLASK,
+    );
+    expect(choice.preselected).toBe(".");
+  });
+
+  test("scans the text when Python can't run", async () => {
+    writeFiles(tmp, {
+      "a/app.py": "import os; import helpers\n",
+      "helpers.py": "",
+    });
+    const choice = await listProjectRootCandidates(
+      tmp,
+      "a/app.py",
+      ContentType.PYTHON_FLASK,
+      path.join(tmp, "no python here"),
+    );
+    expect(choice.preselected).toBe(".");
+  });
+
+  test.each([ContentType.PYTHON_BOKEH, ContentType.PYTHON_PANEL])(
+    "%s keeps sibling imports working from a parent",
+    async (type) => {
+      writeFiles(tmp, {
+        "requirements.txt": "",
+        "flat/app.py": "import helpers\n",
+        "flat/helpers.py": "",
+      });
+      const choice = await listProjectRootCandidates(tmp, "flat/app.py", type);
+      expect(choice.preselected).toBe("flat");
+      expect(choice.options.map((o) => o.relDir)).toEqual(["flat", "."]);
+    },
+  );
+
+  test("a relative import in a script doesn't move the root", async () => {
+    writeFiles(tmp, { "a/app.py": "from . import x\n", "a/x.py": "" });
+    const choice = await listProjectRootCandidates(
+      tmp,
+      "a/app.py",
+      ContentType.PYTHON_STREAMLIT,
+    );
+    expect(choice.preselected).toBe("a");
+  });
 });

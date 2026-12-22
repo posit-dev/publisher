@@ -18,6 +18,7 @@ vi.mock("src/workspaces", async (importOriginal) => {
   const actual = await importOriginal<typeof import("src/workspaces")>();
   return { ...actual, path: () => "/root" };
 });
+vi.mock("src/logging");
 vi.mock("src/state", () => ({ PublisherState: class {} }));
 vi.mock("src/inspect", () => ({
   inspectProject: vi.fn(() => [
@@ -81,6 +82,11 @@ import { PlanDeploymentTool } from "./planDeploymentTool";
 import { redactCredential } from "./redactCredential";
 import { Credential } from "src/api/types/credentials";
 import { ServerType } from "src/api/types/contentRecords";
+import { ContentType } from "src/api/types/configurations";
+import {
+  configurationFactory,
+  preContentRecordFactory,
+} from "src/test/unit-test-utils/factories";
 
 function parse(res: unknown) {
   const r = res as { content: Array<{ value: string }> };
@@ -194,8 +200,68 @@ describe("PlanDeploymentTool", () => {
       {} as CancellationToken,
     );
     expect(parse(res).candidates).toEqual([
-      { entrypoint: "app.py", contentType: "python-shiny", title: "app" },
+      {
+        entrypoint: "app.py",
+        contentType: "python-shiny",
+        title: "app",
+        note: expect.stringContaining("boom"),
+      },
     ]);
+  });
+
+  test("says why a candidate can't be deployed", async () => {
+    const { resolveDeployTarget } = await import("src/inspect/deployTarget");
+    vi.mocked(resolveDeployTarget).mockResolvedValueOnce({
+      status: "invalid",
+      error: "can't be a module",
+    });
+    // @ts-expect-error minimal PublisherState mock for the unit test
+    const data = await new PlanDeploymentTool(state).run({ directory: "." });
+    expect(data).toMatchObject({ candidates: [{ note: "can't be a module" }] });
+  });
+
+  test("lists deployments of the entrypoint from a parent folder", async () => {
+    const { loadAllConfigurations, loadAllDeployments } =
+      await import("src/toml");
+    const config = (configurationName: string, entrypoint: string) =>
+      configurationFactory.build({
+        configurationName,
+        projectDir: "repo",
+        configuration: { type: ContentType.PYTHON_SHINY, entrypoint },
+      });
+    vi.mocked(loadAllConfigurations).mockImplementation((dir) =>
+      Promise.resolve(
+        dir === "repo"
+          ? [config("mine", "pkg.app:app"), config("other", "other.py")]
+          : [],
+      ),
+    );
+    vi.mocked(loadAllDeployments).mockImplementation((dir) =>
+      Promise.resolve(
+        dir === "repo"
+          ? ["mine", "other"].map((configurationName) =>
+              preContentRecordFactory.build({
+                deploymentName: `deploy-${configurationName}`,
+                configurationName,
+              }),
+            )
+          : [],
+      ),
+    );
+    // @ts-expect-error minimal PublisherState mock for the unit test
+    const data = await new PlanDeploymentTool(state).run({
+      directory: "repo/pkg/",
+    });
+    expect(data).toMatchObject({
+      existingConfigurations: [{ name: "mine", projectDir: "repo" }],
+      existingDeployments: [
+        {
+          name: "deploy-mine",
+          projectDir: "repo",
+          configurationName: "mine",
+        },
+      ],
+    });
   });
 
   test("excludes Connect Cloud credentials while the setting is disabled", async () => {

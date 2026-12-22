@@ -35,6 +35,7 @@ import {
   FileAction,
   PreContentRecord,
   ProductName,
+  ProductType,
 } from "src/api";
 import {
   getPythonInterpreterPath,
@@ -86,6 +87,7 @@ import {
   AppObjectChoice,
   appObjectChoiceFor,
   ChosenAppObject,
+  cloudAppObjectWarning,
   isValidAppObject,
   moduleRefProblem,
   withAppObject,
@@ -188,6 +190,9 @@ export async function newDeployment(
     // The app object decision for import-based Python content (see
     // prepareAppObject).
     appObjectChoice?: AppObjectChoice;
+    // The app object written in the entrypoint because Connect wouldn't find
+    // it unaided.
+    namedAppObject?: string;
     // The result to write: inspectionResult, rebuilt against the project
     // root the user picked (see inputProjectRoot), with the app object
     // applied.
@@ -921,7 +926,13 @@ export async function newDeployment(
     return await showProgress(
       "Scanning::newDeployment",
       viewId,
-      async () => await listProjectRootCandidates(root, relPath, type),
+      async () =>
+        await listProjectRootCandidates(
+          root,
+          relPath,
+          type,
+          lastInspectionContext?.pythonPath,
+        ),
     );
   };
 
@@ -931,13 +942,15 @@ export async function newDeployment(
     const data = newDeploymentData.entrypoint;
     data.finalResult = data.inspectionResult;
     data.appObjectChoice = undefined;
+    data.namedAppObject = undefined;
     data.rootChoice = await listRootChoice();
     if (!data.rootChoice) {
       data.projectRoot = undefined;
       return await nextStepAfterProjectRoot(state);
     }
     // Ask only when more than one folder would work and they differ in the
-    // dependency files they bring.
+    // dependency files they bring, or before leaving a folder that has its
+    // own dependency file (see confirmMove).
     if (data.rootChoice.options.length > 1) {
       return pushStep(step.INPUT_PROJECT_ROOT, state);
     }
@@ -1019,6 +1032,7 @@ export async function newDeployment(
       return false;
     }
     data.finalResult = applied.result;
+    data.namedAppObject = chosen.isDefault ? undefined : chosen.object;
     return true;
   };
 
@@ -1085,21 +1099,27 @@ export async function newDeployment(
       const deps = option.dependencyFiles.length
         ? `uses ${option.dependencyFiles.join(", ")}`
         : "no dependency file";
+      const broken = option.brokenImports.length
+        ? ` · can't import ${option.brokenImports.join(", ")}`
+        : "";
       const isWorkspaceRoot = option.relDir === ".";
       return {
         iconPath: new ThemeIcon(isWorkspaceRoot ? "root-folder" : "folder"),
         label: isWorkspaceRoot ? path.basename(root) : option.relDir,
         description:
           option.relDir === entryDir
-            ? `just this folder · ${deps}`
-            : `everything in this folder · ${deps}`,
+            ? `just this folder · ${deps}${broken}`
+            : `everything in this folder · ${deps}${broken}`,
         relDir: option.relDir,
       };
     });
     // Without a dependency file the deploy fails, so suggest the nearest
-    // folder that has one.
+    // folder that has one, preferring those that don't break an import.
+    const withDeps = choice.options.filter((o) => o.dependencyFiles.length);
     const suggested =
-      choice.options.find((o) => o.dependencyFiles.length) ?? choice.options[0];
+      withDeps.find((o) => !o.brokenImports.length) ??
+      withDeps[0] ??
+      choice.options[0];
     const wanted =
       data.projectRoot &&
       choice.options.some((o) => o.relDir === data.projectRoot)
@@ -1203,7 +1223,7 @@ export async function newDeployment(
       object = object.trim();
     }
 
-    if (!applyAppObject({ object, isDefault: false, factory: false })) {
+    if (!applyAppObject({ object, isDefault: false, moduleOnly: false })) {
       return;
     }
     return pushStep(step.INPUT_TITLE, state);
@@ -1379,6 +1399,18 @@ export async function newDeployment(
         root,
         inspectionResult.configuration,
       );
+      const { namedAppObject } = newDeploymentData.entrypoint;
+      if (
+        namedAppObject &&
+        inspectionResult.configuration.productType === ProductType.CONNECT_CLOUD
+      ) {
+        window.showWarningMessage(
+          cloudAppObjectWarning(
+            relEntrypointPath() ?? "the entrypoint",
+            namedAppObject,
+          ),
+        );
+      }
       const fileUri = Uri.file(configCreateResponse.configurationPath);
       await commands.executeCommand("vscode.open", fileUri);
     } catch (error: unknown) {

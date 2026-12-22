@@ -121,6 +121,7 @@ vi.mock("vscode", async () => {
       createInputBox: () => createInput("input"),
       showErrorMessage: vi.fn(),
       showInformationMessage: vi.fn(),
+      showWarningMessage: vi.fn(),
       withProgress: (_options: unknown, task: () => unknown) => task(),
     },
     workspace: {
@@ -169,7 +170,7 @@ import {
   ConfigurationInspectionResult,
   ContentType,
 } from "src/api/types/configurations";
-import { ProductType } from "src/api/types/contentRecords";
+import { ProductType, ServerType } from "src/api/types/contentRecords";
 import { CredentialsService } from "src/credentials/service";
 import { inspectProject, rebaseInspectionResult } from "src/inspect";
 import {
@@ -226,12 +227,13 @@ function rootsAre(preselected: string, options: ProjectRootCandidate[]) {
     candidates: ["repo/pkg", "repo", "."].map((d) => rootCandidate(d)),
     preselected,
     options,
+    confirmMove: options[0]?.relDir !== preselected,
   });
 }
 
 const appIsDefault: AppObjectChoice = {
   kind: "chosen",
-  chosen: { object: "app", isDefault: true, factory: false },
+  chosen: { object: "app", isDefault: true, moduleOnly: false },
 };
 const pickObject: AppObjectChoice = {
   kind: "pick",
@@ -245,10 +247,12 @@ async function runWizard(
   answers: Answer[],
   dir = path.join("repo", "pkg"),
   file = "server.py",
+  serverType = ServerType.CONNECT,
 ) {
   ui.answers.push(...answers);
   const credentialsService: Pick<CredentialsService, "list"> = {
-    list: () => Promise.resolve([credentialFactory.build({ name: "prod" })]),
+    list: () =>
+      Promise.resolve([credentialFactory.build({ name: "prod", serverType })]),
   };
   const result = await newDeployment(
     "view",
@@ -473,5 +477,45 @@ describe("newDeployment project root and app object steps", () => {
     expect(writeConfigToFile).not.toHaveBeenCalled();
     expect(createDeploymentRecord).not.toHaveBeenCalled();
     expect(result.configuration).toBeUndefined();
+  });
+
+  test("asks before leaving a folder with its own dependency file", async () => {
+    rootsAre("repo", [
+      {
+        ...rootCandidate("repo/pkg", ["requirements.txt"]),
+        brokenImports: ["shared"],
+      },
+      rootCandidate("repo"),
+    ]);
+
+    await runWizard(["repo/pkg", "", "prod"]);
+
+    const rootStep = shown()[0];
+    // The parent has no dependency file, so the smaller folder is suggested.
+    expect(rootStep?.active).toBe("repo/pkg");
+    expect(rootStep?.items).toMatchObject([
+      {
+        label: "repo/pkg",
+        description:
+          "just this folder · uses requirements.txt · can't import shared",
+      },
+      {
+        label: "repo",
+        description: "everything in this folder · no dependency file",
+      },
+    ]);
+    expect(written()?.projectDir).toBe(path.join("repo", "pkg"));
+  });
+
+  test.each([
+    [ServerType.CONNECT_CLOUD, 1],
+    [ServerType.CONNECT, 0],
+  ])("warns about a named app object on %s: %i", async (serverType, times) => {
+    vi.mocked(appObjectChoiceFor).mockResolvedValue(pickObject);
+
+    await runWizard(["admin", "", "prod"], undefined, undefined, serverType);
+
+    expect(writeConfigToFile).toHaveBeenCalled();
+    expect(window.showWarningMessage).toHaveBeenCalledTimes(times);
   });
 });

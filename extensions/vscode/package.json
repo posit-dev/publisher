@@ -104,7 +104,7 @@
         "title": "Plan a Deployment",
         "category": "Posit Publisher",
         "agent": {
-          "description": "Inspect a project directory to determine what can be deployed to Posit Connect or Connect Cloud. Returns detected content type and entrypoint candidates (for Python apps, with the projectDir Publisher would deploy from and the entrypoint it would configure), interpreter defaults, any existing deployment configurations and records, and the list of available server credentials (names and URLs only, never secrets). Use this before deploying to build a plan to confirm with the user.",
+          "description": "Inspect a project directory to determine what can be deployed to Posit Connect or Connect Cloud. Returns detected content type and entrypoint candidates (for Python apps, with the projectDir Publisher would deploy from and the entrypoint it would configure), interpreter defaults, any existing deployment configurations and records with their projectDir (reuse them to redeploy, passing configurationName, deploymentName and projectDir), and the list of available server credentials (names and URLs only, never secrets). Use this before deploying to build a plan to confirm with the user.",
           "args": [
             {
               "name": "directory",
@@ -183,7 +183,7 @@
             },
             {
               "name": "projectDir",
-              "description": "Workspace-relative project root, for a Python app whose entrypoint is in a subfolder of it (for example a package inside a project with requirements.txt at the top). Must be 'directory' or one of its parents; Publisher deploys this folder. Optional: defaults to the projectDir that planDeployment reports.",
+              "description": "Workspace-relative project root, for a Python app whose entrypoint is in a subfolder of it (for example a package inside a project with requirements.txt at the top). Must be 'directory' or one of its parents; Publisher deploys this folder. Optional: defaults to the projectDir that planDeployment reports, or to the folder of the configuration named by 'configurationName'. Needed only when the result is 'needs-project-dir'.",
               "required": false,
               "schema": {
                 "type": "string"
@@ -198,7 +198,7 @@
               }
             }
           ],
-          "returns": "A JSON object with a status field: 'success' (with deployment/configuration names and content URLs), 'needs-credential', 'needs-content-type', 'needs-entrypoint-object', or 'failed' (with an error message)."
+          "returns": "A JSON object with a status field: 'success' (with deployment/configuration names, the projectDir that was deployed, and content URLs), 'needs-credential', 'needs-content-type', 'needs-entrypoint-object', 'needs-project-dir', or 'failed' (with an error message)."
         }
       },
       {
@@ -859,7 +859,7 @@
         ],
         "toolReferenceName": "planDeployment",
         "displayName": "Plan a Deployment",
-        "modelDescription": "Inspect a project directory to determine what can be deployed to Posit Connect or Connect Cloud. Returns detected content type and entrypoint candidates (for Python apps, with the projectDir Publisher would deploy from and the entrypoint it would configure), interpreter defaults, any existing deployment configurations and records, and the list of available server credentials (names and URLs only, never secrets). Use this before deploying to build a plan to confirm with the user.",
+        "modelDescription": "Inspect a project directory to determine what can be deployed to Posit Connect or Connect Cloud. Returns detected content type and entrypoint candidates (for Python apps, with the projectDir Publisher would deploy from and the entrypoint it would configure), interpreter defaults, any existing deployment configurations and records with their projectDir (reuse them to redeploy, passing configurationName, deploymentName and projectDir), and the list of available server credentials (names and URLs only, never secrets). Use this before deploying to build a plan to confirm with the user.",
         "canBeReferencedInPrompt": true,
         "icon": "$(search-sparkle)",
         "inputSchema": {
@@ -881,7 +881,7 @@
         ],
         "toolReferenceName": "deployContent",
         "displayName": "Deploy Content to Connect",
-        "modelDescription": "Deploy a project directory to Posit Connect or Connect Cloud. Creates a deployment configuration and record if they do not exist, then publishes. Requires the name of an existing stored credential, never a secret directly. Always confirm the deployment plan (from planDeployment) with the user before calling this tool. Returns a JSON object with a status field: 'success' (with deployment/configuration names and content URLs), 'needs-credential' (call addCredential, passing target/serverUrl if known, wait for its result, then call this tool again if it returns 'added'), 'needs-content-type' (the content type could not be detected - ask the user or pass contentType explicitly, then retry), 'needs-entrypoint-object' (the app object in the entrypoint could not be determined - ask the user which of the candidates to use, or pass entrypointObject explicitly, then retry), or 'failed' (with an error message).",
+        "modelDescription": "Deploy a project directory to Posit Connect or Connect Cloud. Creates a deployment configuration and record if they do not exist, then publishes. Requires the name of an existing stored credential, never a secret directly. Always confirm the deployment plan (from planDeployment) with the user before calling this tool. Returns a JSON object with a status field: 'success' (with deployment/configuration names, the projectDir that was deployed, and content URLs), 'needs-credential' (call addCredential, passing target/serverUrl if known, wait for its result, then call this tool again if it returns 'added'), 'needs-content-type' (the content type could not be detected - ask the user or pass contentType explicitly, then retry), 'needs-entrypoint-object' (the app object in the entrypoint could not be determined - ask the user which of the candidates to use, or pass entrypointObject explicitly, then retry), 'needs-project-dir' (it is unclear whether to deploy the entrypoint's folder or a parent, which uploads everything in the parent - ask the user which of the candidates to use, pass it as projectDir, then retry), or 'failed' (with an error message).",
         "canBeReferencedInPrompt": true,
         "icon": "$(cloud-upload)",
         "inputSchema": {
@@ -922,7 +922,7 @@
             },
             "projectDir": {
               "type": "string",
-              "description": "Workspace-relative project root, for a Python app whose entrypoint is in a subfolder of it (for example a package inside a project with requirements.txt at the top). Must be 'directory' or one of its parents; Publisher deploys this folder. Optional: defaults to the projectDir that planDeployment reports."
+              "description": "Workspace-relative project root, for a Python app whose entrypoint is in a subfolder of it (for example a package inside a project with requirements.txt at the top). Must be 'directory' or one of its parents; Publisher deploys this folder. Optional: defaults to the projectDir that planDeployment reports, or to the folder of the configuration named by 'configurationName'. Needed only when the result is 'needs-project-dir'."
             },
             "entrypointObject": {
               "type": "string",

@@ -390,4 +390,47 @@ describe("resolveDeployTarget", () => {
       error: "The entrypoint is not set.",
     });
   });
+
+  test("asks before leaving a folder with its own dependency file", async () => {
+    writeFiles(tmp, {
+      "shared.py": "",
+      "api/requirements.txt": "flask\n",
+      "api/app.py":
+        "import shared\nfrom flask import Flask\napp = Flask(__name__)\n",
+    });
+    const detected = await inspectEntrypoint(tmp, "api", "app.py");
+    expect(await resolveDeployTarget(detected, tmp)).toEqual({
+      status: "needs-project-dir",
+      message: expect.stringContaining("(shared)"),
+      candidates: ["api", "."],
+    });
+    for (const projectDir of ["api", "."]) {
+      expect(
+        await resolveDeployTarget(detected, tmp, { projectDir }),
+      ).toMatchObject({ status: "ok", result: { projectDir } });
+    }
+  });
+
+  test.skipIf(!python)(
+    "warns that Connect Cloud can't be given an app object",
+    async () => {
+      writeFiles(tmp, {
+        "main.py": "from fastapi import FastAPI\napi = FastAPI()\n",
+      });
+      const detected = await inspectEntrypoint(tmp, ".", "main.py");
+      const target = await resolveDeployTarget(detected, tmp, {
+        connectCloud: true,
+      });
+      expect(target).toMatchObject({
+        status: "ok",
+        warning: expect.stringContaining("the app object api in main.py"),
+      });
+      expect(
+        await resolveDeployTarget(detected, tmp, {
+          connectCloud: true,
+          entrypointObject: "api",
+        }),
+      ).toMatchObject({ status: "invalid" });
+    },
+  );
 });

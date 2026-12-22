@@ -13,6 +13,10 @@ describe("ancestorDirs", () => {
     expect(ancestorDirs(path.join("a", "b"))).toEqual(["a/b", "a", "."]);
   });
 
+  test("ignores a trailing slash", () => {
+    expect(ancestorDirs("a/b/")).toEqual(["a/b", "a", "."]);
+  });
+
   test("the workspace root gives only itself", () => {
     expect(ancestorDirs(".")).toEqual(["."]);
     expect(ancestorDirs("")).toEqual(["."]);

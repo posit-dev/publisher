@@ -157,7 +157,7 @@ describe("chooseAppObject", () => {
       ]),
     ).toEqual({
       kind: "chosen",
-      chosen: { object: "application", isDefault: true, factory: false },
+      chosen: { object: "application", isDefault: true, moduleOnly: false },
     });
   });
 
@@ -173,7 +173,7 @@ describe("chooseAppObject", () => {
       ]),
     ).toEqual({
       kind: "chosen",
-      chosen: { object: "create_app", isDefault: true, factory: true },
+      chosen: { object: "create_app", isDefault: true, moduleOnly: true },
     });
   });
 
@@ -198,7 +198,7 @@ describe("chooseAppObject", () => {
       ]),
     ).toEqual({
       kind: "chosen",
-      chosen: { object: "api", isDefault: false, factory: false },
+      chosen: { object: "api", isDefault: false, moduleOnly: false },
     });
   });
 
@@ -221,11 +221,21 @@ describe("chooseAppObject", () => {
     });
   });
 
-  test("names that couldn't be read assume app", () => {
-    expect(chooseAppObject(fastapi, undefined)).toEqual({
+  test("names that couldn't be read leave the search to Connect", () => {
+    const choice = chooseAppObject(fastapi, undefined);
+    expect(choice).toEqual({
       kind: "chosen",
-      chosen: { object: "app", isDefault: true, factory: false },
+      chosen: { object: "app", isDefault: true, moduleOnly: true },
     });
+    if (choice.kind === "chosen") {
+      expect(entrypointObjectRef("pkg/server.py", true, choice.chosen)).toEqual(
+        { ok: true, ref: "pkg.server" },
+      );
+      expect(entrypointObjectRef("server.py", false, choice.chosen)).toEqual({
+        ok: true,
+        ref: undefined,
+      });
+    }
   });
 
   test("no strong candidates still offers weak ones", () => {
@@ -240,9 +250,9 @@ describe("chooseAppObject", () => {
 });
 
 describe("entrypointObjectRef", () => {
-  const plain = { object: "app", isDefault: true, factory: false };
+  const plain = { object: "app", isDefault: true, moduleOnly: false };
 
-  const api = { object: "api", isDefault: false, factory: false };
+  const api = { object: "api", isDefault: false, moduleOnly: false };
 
   test("unchanged root with a default app keeps the file name", () => {
     expect(entrypointObjectRef("app.py", false, plain)).toEqual({
@@ -275,7 +285,7 @@ describe("entrypointObjectRef", () => {
       entrypointObjectRef("pkg/wsgi.py", true, {
         object: "create_app",
         isDefault: true,
-        factory: true,
+        moduleOnly: true,
       }),
     ).toEqual({ ok: true, ref: "pkg.wsgi" });
   });

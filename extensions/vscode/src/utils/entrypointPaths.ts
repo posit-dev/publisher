@@ -7,11 +7,11 @@ import { entrypointDeploysFile } from "src/inspect/detectors/rshiny";
 
 /**
  * Write a relative path with forward slashes, normalized, with "." for an
- * empty path. Workspace-relative paths in this module use this form.
+ * empty path and no trailing slash. Workspace-relative paths in this module use this form.
  */
 export function toPosix(p: string): string {
   const posix = p.split(path.sep).join("/").replace(/\\/g, "/");
-  return path.posix.normalize(posix || ".");
+  return path.posix.normalize(posix || ".").replace(/(?<=.)\/+$/, "");
 }
 
 /**
