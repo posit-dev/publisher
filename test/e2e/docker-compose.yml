@@ -57,10 +57,9 @@ services:
     ports:
       - "8787:8787"
     environment:
-      # Must match the defaults in support/workbench.js
+      # The image creates no user unless these are set. The tests log in with them.
       - PWB_TESTUSER=rstudio
       - PWB_TESTUSER_PASSWD=rstudio
-      - PWB_TESTUSER_UID=10000
     volumes:
       - ./licenses/workbench-license.lic:/etc/rstudio-server/license.lic
       - ./logs/workbench-release:/var/log/rstudio/rstudio-server
