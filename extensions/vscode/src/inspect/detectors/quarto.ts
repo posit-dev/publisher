@@ -2,6 +2,7 @@
 
 import * as path from "path";
 import * as fs from "fs/promises";
+import * as yaml from "js-yaml";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { ContentType } from "src/api/types/configurations";
@@ -15,7 +16,7 @@ import {
 } from "../helpers/quartoScriptFrontmatter";
 import { findLinkedResources } from "../helpers/resourceFinder";
 import { resolveQuartoBinary } from "src/utils/quartoBinary";
-import { QuartoInspectOutput } from "./quartoInspectOutput";
+import { declaresResources, QuartoInspectOutput } from "./quartoInspectOutput";
 
 const execFileAsync = promisify(execFile);
 
@@ -36,10 +37,21 @@ export const defaultQuartoVersion = "1.7.34";
 const quartoSuffixes = [".qmd", ".Rmd", ".ipynb", ".R", ".py", ".jl", ".md"];
 const quartoSuffixesLower = quartoSuffixes.map((s) => s.toLowerCase());
 
-// `quarto inspect` runs by path, shared across the entrypoints of one
-// inferType call so that a project inspected for each of its pages is
-// inspected once, whether it succeeds or fails
-type InspectCache = Map<string, Promise<QuartoInspectOutput>>;
+// Shared across the entrypoints of one inferType call, so that a project
+// configured for each of its pages is inspected and scanned once
+interface InferContext {
+  // `quarto inspect` runs by path, whether they succeed or fail
+  inspections: Map<string, Promise<QuartoInspectOutput>>;
+  // findLinkedResources results by the files scanned
+  linkedResources: Map<string, Promise<string[]>>;
+}
+
+// What `quarto inspect` reports for everything Connect renders for an
+// entrypoint, and the _metadata.yml files that it doesn't report
+interface RenderedContent {
+  outputs: QuartoInspectOutput[];
+  metadataFiles: string[];
+}
 
 // How many `quarto inspect` processes to run at once
 const maxConcurrentInspects = 4;
@@ -80,6 +92,62 @@ function isInside(dir: string, file: string): boolean {
   return (
     rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
   );
+}
+
+const metadataFileNames = ["_metadata.yml", "_metadata.yaml"];
+
+const languageScanSuffixes = [".qmd", ".md", ".rmd"];
+
+/**
+ * The _metadata.yml files that apply to the given documents, which are those
+ * in each document's directory and the directories above it up to the
+ * project's, and the directories whose _metadata.yml has `resources:`.
+ */
+async function findDirectoryMetadata(
+  projectDir: string,
+  docs: string[],
+): Promise<{ files: string[]; dirsDeclaringResources: string[] }> {
+  const dirs = new Set<string>();
+  for (const doc of docs) {
+    for (
+      let dir = path.dirname(doc);
+      isInside(projectDir, dir) && !dirs.has(dir);
+      dir = path.dirname(dir)
+    ) {
+      dirs.add(dir);
+      if (isSamePath(dir, projectDir)) {
+        break;
+      }
+    }
+  }
+
+  const found = await Promise.all(
+    [...dirs].flatMap((dir) =>
+      metadataFileNames.map(async (name) => {
+        const file = path.join(dir, name);
+        let text: string;
+        try {
+          text = await fs.readFile(file, "utf-8");
+        } catch {
+          return undefined;
+        }
+        let options: unknown;
+        try {
+          options = yaml.load(text);
+        } catch (err: unknown) {
+          logger.debug(`[quarto] could not parse ${file}: ${err}`);
+        }
+        return { dir, file, declaresResources: declaresResources(options) };
+      }),
+    ),
+  );
+  const metadata = found.filter((m) => m !== undefined);
+  return {
+    files: metadata.map((m) => m.file),
+    dirsDeclaringResources: metadata
+      .filter((m) => m.declaresResources)
+      .map((m) => m.dir),
+  };
 }
 
 function isQuartoYaml(entrypointBase: string): boolean {
@@ -150,9 +218,12 @@ export class QuartoDetector implements ContentTypeDetector {
   ): Promise<PartialConfig[]> {
     // The `quarto inspect` CLI does not accept _quarto.yml as a direct target.
     // Instead, pass the project directory which inspects the full project.
-    const cache: InspectCache = new Map();
+    const ctx: InferContext = {
+      inspections: new Map(),
+      linkedResources: new Map(),
+    };
     if (entrypoint && isQuartoYaml(path.basename(entrypoint))) {
-      const cfg = await this.configFromInspect(baseDir, baseDir, cache);
+      const cfg = await this.configFromInspect(baseDir, baseDir, ctx);
       if (cfg) {
         // Override entrypoint to the directory dot (will be resolved later)
         cfg.entrypoint = ".";
@@ -175,7 +246,7 @@ export class QuartoDetector implements ContentTypeDetector {
       if (entrypoint && relEntrypoint !== entrypoint) {
         continue;
       }
-      const cfg = await this.configFromInspect(baseDir, epPath, cache);
+      const cfg = await this.configFromInspect(baseDir, epPath, ctx);
       if (cfg) {
         configs.push(cfg);
       }
@@ -186,13 +257,13 @@ export class QuartoDetector implements ContentTypeDetector {
   private quartoInspect(
     baseDir: string,
     inspectPath: string,
-    cache: InspectCache,
+    ctx: InferContext,
   ): Promise<QuartoInspectOutput> {
     const key = inspectCacheKey(inspectPath);
-    let output = cache.get(key);
+    let output = ctx.inspections.get(key);
     if (!output) {
       output = this.runQuartoInspect(baseDir, inspectPath);
-      cache.set(key, output);
+      ctx.inspections.set(key, output);
     }
     return output;
   }
@@ -216,12 +287,12 @@ export class QuartoDetector implements ContentTypeDetector {
   private async quartoInspectOptional(
     baseDir: string,
     inspectPath: string,
-    cache: InspectCache,
+    ctx: InferContext,
     consequence: string,
   ): Promise<QuartoInspectOutput | undefined> {
-    const firstAttempt = !cache.has(inspectCacheKey(inspectPath));
+    const firstAttempt = !ctx.inspections.has(inspectCacheKey(inspectPath));
     try {
-      return await this.quartoInspect(baseDir, inspectPath, cache);
+      return await this.quartoInspect(baseDir, inspectPath, ctx);
     } catch (err: unknown) {
       if (firstAttempt) {
         logger.warn(
@@ -240,8 +311,8 @@ export class QuartoDetector implements ContentTypeDetector {
   private async inspectRenderedContent(
     baseDir: string,
     inspectOutput: QuartoInspectOutput,
-    cache: InspectCache,
-  ): Promise<QuartoInspectOutput[]> {
+    ctx: InferContext,
+  ): Promise<RenderedContent> {
     // Inspecting a page reports only that page's engines and includes
     const projectDir = inspectOutput.projectDir;
     const inspectProject =
@@ -252,16 +323,42 @@ export class QuartoDetector implements ContentTypeDetector {
       ? ((await this.quartoInspectOptional(
           baseDir,
           baseDir,
-          cache,
+          ctx,
           "the configuration covers only what inspecting the page reports",
         )) ?? inspectOutput)
       : inspectOutput;
 
-    // Quarto expands a document's own `resources:` globs only when that
-    // document is inspected. Each inspection is a Quarto process, so run only
-    // a few at a time.
+    // Quarto doesn't report the _metadata.yml files of a project's
+    // directories, which hold options for the documents in them
+    const inputs = projectOutput
+      .inputPaths()
+      .filter((doc) => isInside(baseDir, doc));
+    const metadata =
+      projectOutput.isInProject && projectDir !== undefined
+        ? await findDirectoryMetadata(projectDir, inputs)
+        : { files: [], dirsDeclaringResources: [] };
+
+    // Quarto expands `resources:` globs that are outside `project:`, whether
+    // in a document's front matter, a _metadata.yml or _quarto.yml, only when
+    // a document they apply to is inspected
+    const docsByKey = new Map<string, string>();
+    const addDoc = (doc: string) => docsByKey.set(inspectCacheKey(doc), doc);
+    projectOutput
+      .documentsDeclaringResources()
+      .filter((doc) => isInside(baseDir, doc))
+      .forEach(addDoc);
+    const allDeclare = projectOutput.configDeclaresResources();
+    inputs
+      .filter(
+        (doc) =>
+          allDeclare ||
+          metadata.dirsDeclaringResources.some((dir) => isInside(dir, doc)),
+      )
+      .forEach(addDoc);
+
+    // Each inspection is a Quarto process, so run only a few at a time
     const outputs = [projectOutput];
-    const docs = projectOutput.documentsDeclaringResources();
+    const docs = [...docsByKey.values()];
     for (let i = 0; i < docs.length; i += maxConcurrentInspects) {
       const docOutputs = await Promise.all(
         docs
@@ -270,7 +367,7 @@ export class QuartoDetector implements ContentTypeDetector {
             this.quartoInspectOptional(
               baseDir,
               doc,
-              cache,
+              ctx,
               "files matched by its `resources:` are not included",
             ),
           ),
@@ -281,17 +378,17 @@ export class QuartoDetector implements ContentTypeDetector {
         }
       }
     }
-    return outputs;
+    return { outputs, metadataFiles: metadata.files };
   }
 
   private async configFromInspect(
     baseDir: string,
     inspectPath: string,
-    cache: InspectCache,
+    ctx: InferContext,
   ): Promise<PartialConfig | undefined> {
     let inspectOutput: QuartoInspectOutput;
     try {
-      inspectOutput = await this.quartoInspect(baseDir, inspectPath, cache);
+      inspectOutput = await this.quartoInspect(baseDir, inspectPath, ctx);
       logger.debug(`[quarto] quarto inspect succeeded for ${inspectPath}`);
     } catch (err: unknown) {
       const expected = isExpectedInspectFailure(err);
@@ -312,10 +409,10 @@ export class QuartoDetector implements ContentTypeDetector {
       return fallbackCfg;
     }
 
-    const renderedOutputs = await this.inspectRenderedContent(
+    const rendered = await this.inspectRenderedContent(
       baseDir,
       inspectOutput,
-      cache,
+      ctx,
     );
 
     const relEntrypoint =
@@ -340,40 +437,41 @@ export class QuartoDetector implements ContentTypeDetector {
 
     // Which files are needed, which engines render them and which languages
     // their code cells use come from `quarto inspect`
-    cfg.files = await this.collectProjectFiles(baseDir, cfg, renderedOutputs);
+    cfg.files = await this.collectProjectFiles(baseDir, cfg, rendered);
 
     // Quarto doesn't report what documents merely reference, such as images
     // and the data files that code reads, so find those in the documents
-    const discoveredAssets = await findLinkedResources(baseDir, cfg.files);
+    const discoveredAssets = await this.linkedResources(
+      baseDir,
+      cfg.files,
+      ctx,
+    );
     cfg.files.push(...discoveredAssets);
 
-    const engines = [
-      ...new Set(renderedOutputs.flatMap((output) => output.engines)),
-    ];
-    if (renderedOutputs.some((output) => this.needsPython(output))) {
-      cfg.python = {};
-      if (!engines.includes("jupyter")) {
-        engines.push("jupyter");
-      }
-    }
-    if (renderedOutputs.some((output) => this.needsR(output))) {
-      cfg.r = {};
-      if (!engines.includes("knitr")) {
-        engines.push("knitr");
-      }
+    const outputs = rendered.outputs;
+    const engines = new Set(outputs.flatMap((output) => output.engines));
+    const needsJupyter = outputs.some((output) => this.needsPython(output));
+    if (needsJupyter) {
+      engines.add("jupyter");
     }
     // A knitr document can run `{python}` cells through reticulate: that
     // needs Python, though not the jupyter engine
-    if (
-      renderedOutputs.some((output) => output.codeCellLanguages().has("python"))
-    ) {
+    const cellLanguages = await this.codeCellLanguages(
+      baseDir,
+      inspectPath,
+      outputs,
+    );
+    if (needsJupyter || cellLanguages.has("python")) {
       cfg.python = {};
     }
-    engines.sort();
+    if (outputs.some((output) => this.needsR(output))) {
+      cfg.r = {};
+      engines.add("knitr");
+    }
 
     cfg.quarto = {
       version: inspectOutput.version,
-      engines,
+      engines: [...engines].sort(),
     };
 
     // Include static alternative for non-Shiny content
@@ -392,6 +490,65 @@ export class QuartoDetector implements ContentTypeDetector {
     }
 
     return cfg;
+  }
+
+  /**
+   * Languages of the code cells of the documents rendered. Quarto before 1.5
+   * doesn't report code cells, so then they are found in the documents.
+   */
+  private async codeCellLanguages(
+    baseDir: string,
+    inspectPath: string,
+    outputs: QuartoInspectOutput[],
+  ): Promise<Set<string>> {
+    const languages = new Set(
+      outputs.flatMap((output) => [...output.codeCellLanguages()]),
+    );
+    const unreported = outputs.filter((output) => !output.reportsCodeCells);
+    if (unreported.length === 0) {
+      return languages;
+    }
+    const docs = new Set([
+      inspectPath,
+      ...unreported.flatMap((output) => output.inputPaths()),
+    ]);
+    for (const doc of docs) {
+      const ext = path.extname(doc).toLowerCase();
+      if (!languageScanSuffixes.includes(ext) || !isInside(baseDir, doc)) {
+        continue;
+      }
+      try {
+        const langs = detectMarkdownLanguagesInContent(
+          await fs.readFile(doc, "utf-8"),
+        );
+        if (langs.needsPython) {
+          languages.add("python");
+        }
+        if (langs.needsR) {
+          languages.add("r");
+        }
+      } catch (err: unknown) {
+        logger.debug(
+          `[quarto] could not read file for language detection: ${doc}: ${err}`,
+        );
+      }
+    }
+    return languages;
+  }
+
+  // findLinkedResources, once for each set of files
+  private linkedResources(
+    baseDir: string,
+    files: string[],
+    ctx: InferContext,
+  ): Promise<string[]> {
+    const key = files.join("\n");
+    let found = ctx.linkedResources.get(key);
+    if (!found) {
+      found = findLinkedResources(baseDir, files);
+      ctx.linkedResources.set(key, found);
+    }
+    return found;
   }
 
   private needsPython(inspectOutput: QuartoInspectOutput): boolean {
@@ -421,15 +578,16 @@ export class QuartoDetector implements ContentTypeDetector {
   private async collectProjectFiles(
     baseDir: string,
     cfg: PartialConfig,
-    inspectOutputs: QuartoInspectOutput[],
+    rendered: RenderedContent,
   ): Promise<string[]> {
     const files: string[] = [];
-    const requiredFiles = new Set(
-      inspectOutputs.flatMap((output) => output.projectRequiredFiles()),
-    );
+    const requiredFiles = new Set([
+      ...rendered.outputs.flatMap((output) => output.projectRequiredFiles()),
+      ...rendered.metadataFiles,
+    ]);
     // Files the documents themselves name, rather than Quarto's own
     const referencedFiles = new Set(
-      inspectOutputs.flatMap((output) => [
+      rendered.outputs.flatMap((output) => [
         ...output.includeFiles(),
         ...output.fileInfoResources(),
       ]),

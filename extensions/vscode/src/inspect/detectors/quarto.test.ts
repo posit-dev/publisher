@@ -671,7 +671,8 @@ describe("QuartoDetector", () => {
       resources: string[];
       info: {
         includeMap: { source: string; target: string }[];
-        codeCells: { language: string; source: string }[];
+        // Missing before Quarto 1.5
+        codeCells?: { language: string; source: string }[];
         metadata: { title: string } & Record<string, unknown>;
       };
     }
@@ -680,6 +681,8 @@ describe("QuartoDetector", () => {
       dir: string;
       engines: string[];
       projectConfig: Record<string, unknown>;
+      // The rest of _quarto.yml
+      configOptions?: Record<string, unknown>;
       files: {
         input: string[];
         resources: string[];
@@ -698,13 +701,14 @@ describe("QuartoDetector", () => {
       const pagePath = (relPath: string) =>
         path.join(site.dir, ...relPath.split("/"));
       const pageEntries = Object.entries(site.pages);
+      const config = { ...site.configOptions, project: site.projectConfig };
       return {
         // fileInformation is keyed by path relative to the project
         [site.dir]: JSON.stringify({
           quarto,
           dir: site.dir,
           engines: site.engines,
-          config: { project: site.projectConfig },
+          config,
           files: site.files,
           fileInformation: Object.fromEntries(
             pageEntries.map(([relPath, page]) => [
@@ -730,7 +734,7 @@ describe("QuartoDetector", () => {
               fileInformation: { [pagePath(relPath)]: page.info },
               project: {
                 dir: site.dir,
-                config: { project: site.projectConfig },
+                config,
                 files: site.files,
               },
             }),
@@ -1242,6 +1246,147 @@ read.csv("data.csv")
           `not deploying ${inProject("includes/_shared.qmd")}`,
         ),
       );
+    });
+
+    // A site whose pages under notes/ get `resources:` from elsewhere than
+    // their front matter, which Quarto expands only when a page is inspected
+    const notesDir = path.join(path.sep, "notes site");
+    const inNotes = (relPath: string) =>
+      path.join(notesDir, ...relPath.split("/"));
+
+    function mockNotesSite(options: {
+      configOptions?: Record<string, unknown>;
+      metadataYml?: string;
+      // What inspecting each page reports for its `resources:`
+      pageResources: Record<string, string[]>;
+    }) {
+      const disk = new Map([
+        [inNotes("_quarto.yml"), "project:\n  type: website\n"],
+        [inNotes("index.qmd"), '---\ntitle: "Home"\n---\n'],
+        [inNotes("notes/n.qmd"), '---\ntitle: "N"\n---\n'],
+        [inNotes("notes/deep/d.qmd"), '---\ntitle: "D"\n---\n'],
+        [inNotes("notes/n.csv"), "a\n"],
+        [inNotes("notes/deep/d.csv"), "a\n"],
+        [inNotes("shared/s.txt"), "x\n"],
+      ]);
+      if (options.metadataYml !== undefined) {
+        disk.set(inNotes("notes/_metadata.yml"), options.metadataYml);
+      }
+      mockDisk(disk);
+      const page = (title: string, relPath: string): PageInspect => ({
+        engines: ["markdown"],
+        resources: options.pageResources[relPath] ?? [],
+        info: { includeMap: [], codeCells: [], metadata: { title } },
+      });
+      mockInspect(
+        websiteInspectOutputs({
+          dir: notesDir,
+          engines: ["markdown"],
+          projectConfig: { type: "website" },
+          configOptions: options.configOptions,
+          files: {
+            input: ["index.qmd", "notes/n.qmd", "notes/deep/d.qmd"].map(
+              inNotes,
+            ),
+            resources: [],
+            config: [inNotes("_quarto.yml")],
+            configResources: [],
+          },
+          pages: {
+            "index.qmd": page("Home", "index.qmd"),
+            "notes/n.qmd": page("N", "notes/n.qmd"),
+            "notes/deep/d.qmd": page("D", "notes/deep/d.qmd"),
+          },
+        }),
+      );
+    }
+
+    // Quarto lists neither notes/_metadata.yml nor the files its `resources:`
+    // match, which it resolves from each page's own directory
+    test("deploys a directory's _metadata.yml and the files its `resources:` match", async () => {
+      mockNotesSite({
+        metadataYml: 'resources:\n  - "*.csv"\n',
+        pageResources: {
+          "notes/n.qmd": [path.join("notes", "n.csv")],
+          "notes/deep/d.qmd": [path.join("notes", "deep", "d.csv")],
+        },
+      });
+
+      const configs = await detector.inferType(notesDir, "index.qmd");
+      expect(inspectedPaths().sort()).toEqual(
+        [
+          notesDir,
+          inNotes("index.qmd"),
+          inNotes("notes/n.qmd"),
+          inNotes("notes/deep/d.qmd"),
+        ].sort(),
+      );
+      expect(configs[0]?.files).toEqual(
+        expect.arrayContaining([
+          "/notes/_metadata.yml",
+          "/notes/n.csv",
+          "/notes/deep/d.csv",
+        ]),
+      );
+    });
+
+    test("deploys a directory's _metadata.yml without inspecting its pages when it has no `resources:`", async () => {
+      mockNotesSite({
+        metadataYml: "execute:\n  echo: false\n",
+        pageResources: {},
+      });
+
+      const configs = await detector.inferType(notesDir, "_quarto.yml");
+      expect(inspectedPaths()).toEqual([notesDir]);
+      expect(configs[0]?.files).toContain("/notes/_metadata.yml");
+    });
+
+    test("inspects every page for `resources:` that _quarto.yml has outside `project:`", async () => {
+      mockNotesSite({
+        configOptions: { format: { html: { resources: ["shared/*.txt"] } } },
+        pageResources: {
+          "index.qmd": [path.join("shared", "s.txt")],
+          "notes/n.qmd": [path.join("shared", "s.txt")],
+          "notes/deep/d.qmd": [path.join("shared", "s.txt")],
+        },
+      });
+
+      const configs = await detector.inferType(notesDir, "_quarto.yml");
+      expect(inspectedPaths()).toHaveLength(4);
+      expect(configs[0]?.files).toContain("/shared/s.txt");
+    });
+
+    // Quarto before 1.5 reports no code cells, so the {python} chunk in
+    // reticulate.qmd is found by reading it
+    test("finds {python} chunks in the pages when Quarto doesn't report code cells", async () => {
+      const pagesWithoutCells = Object.fromEntries(
+        Object.entries(pages).map(([relPath, page]) => [
+          relPath,
+          { ...page, info: { ...page.info, codeCells: undefined } },
+        ]),
+      );
+      mockInspect(
+        websiteInspectOutputs({
+          dir: projectDir,
+          engines: ["markdown", "knitr"],
+          projectConfig,
+          files: projectFiles,
+          pages: pagesWithoutCells,
+        }),
+      );
+
+      const configs = await detector.inferType(projectDir, "index.qmd");
+      expect(configs[0]?.python).toEqual({});
+      expect(configs[0]?.quarto?.engines).toEqual(["knitr", "markdown"]);
+    });
+
+    test("scans the project's documents for linked files once for all its pages", async () => {
+      const configs = await detector.inferType(projectDir);
+      expect(configs).toHaveLength(3);
+      const rstuffReads = mockReadFile.mock.calls.filter(
+        ([file]) => file === inProject("rstuff.qmd"),
+      );
+      expect(rstuffReads).toHaveLength(1);
     });
 
     test("resolves a document's resource_files against the document's directory", async () => {

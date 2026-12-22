@@ -1723,4 +1723,50 @@ describe("Quarto website with real quarto inspect", { timeout: 60_000 }, () => {
     );
     expect(outside).toEqual([]);
   });
+
+  // `resources:` from a directory's _metadata.yml, and from _quarto.yml
+  // outside `project:`, are expanded only when a page is inspected
+  test("includes _metadata.yml files and what `resources:` outside front matter match", async ({
+    skip,
+  }) => {
+    if (!quartoAvailable) skip();
+    const site: Record<string, string> = {
+      "_quarto.yml": `project:
+  type: website
+format:
+  html:
+    resources:
+      - "shared/*.txt"
+`,
+      "index.qmd": '---\ntitle: "Home"\n---\n',
+      "notes/_metadata.yml": 'resources:\n  - "*.csv"\n',
+      "notes/n.qmd": '---\ntitle: "N"\n---\n',
+      "notes/n.csv": "a\n",
+      "notes/deep/d.qmd": '---\ntitle: "D"\n---\n',
+      "notes/deep/d.csv": "a\n",
+      "shared/s.txt": "x\n",
+      "other.csv": "a\n",
+    };
+    const cfg = await withTempDir(async (dir) => {
+      for (const [relPath, text] of Object.entries(site)) {
+        const file = path.join(dir, ...relPath.split("/"));
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, text, "utf-8");
+      }
+      const results = await inspectProject({
+        projectDir: dir,
+        entrypoint: "index.qmd",
+      });
+      return results[0]!.configuration;
+    });
+    expect(cfg.files).toEqual(
+      expect.arrayContaining([
+        "/notes/_metadata.yml",
+        "/notes/n.csv",
+        "/notes/deep/d.csv",
+        "/shared/s.txt",
+      ]),
+    );
+    expect(cfg.files).not.toContain("/other.csv");
+  });
 });

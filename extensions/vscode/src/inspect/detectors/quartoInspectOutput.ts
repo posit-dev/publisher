@@ -22,6 +22,9 @@ interface QuartoProjectConfig {
   website?: {
     title?: string;
   };
+  // Document options that apply to every page, such as `resources:`
+  resources?: unknown;
+  format?: unknown;
 }
 
 interface QuartoFilesData {
@@ -40,12 +43,45 @@ interface FileInformation {
   includeMap?: { source: string; target: string }[];
   // Every code cell, those in included files too
   codeCells?: { language?: string }[];
+  // The document's front matter alone, without what it inherits from
+  // _quarto.yml or a _metadata.yml
   metadata?: {
     resource_files?: string[];
-    // Unexpanded globs, a string or a list; Quarto expands them only when
-    // the document itself is inspected, into top-level `resources`
     resources?: unknown;
+    format?: unknown;
   };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasGlobs(value: unknown): boolean {
+  return Array.isArray(value)
+    ? value.length > 0
+    : typeof value === "string" && value !== "";
+}
+
+/**
+ * Whether document options, from front matter, _quarto.yml or a
+ * _metadata.yml, have `resources:` globs, at the top level or under a format.
+ * Quarto expands those globs, relative to each document, only when that
+ * document itself is inspected, into the top-level `resources` of its output.
+ */
+export function declaresResources(options: unknown): boolean {
+  if (!isRecord(options)) {
+    return false;
+  }
+  if (hasGlobs(options.resources)) {
+    return true;
+  }
+  const formats = options.format;
+  return (
+    isRecord(formats) &&
+    Object.values(formats).some(
+      (format) => isRecord(format) && hasGlobs(format.resources),
+    )
+  );
 }
 
 /**
@@ -67,7 +103,7 @@ export interface QuartoInspectData {
   };
   engines?: string[];
   files?: QuartoFilesData;
-  // Files matched by `resources:` in an inspected document's front matter,
+  // Files matched by the `resources:` that apply to an inspected document,
   // relative to the project directory. Only set when a file is inspected.
   resources?: string[];
   formats?: {
@@ -178,6 +214,11 @@ export class QuartoInspectOutput {
       : Object.keys(this.data.fileInformation ?? {});
   }
 
+  /** Absolute paths of the documents Quarto renders. */
+  inputPaths(): string[] {
+    return this.inputFiles().map((file) => this.resolve(file));
+  }
+
   configResources(): string[] {
     return this.projectFiles.configResources ?? [];
   }
@@ -227,6 +268,17 @@ export class QuartoInspectOutput {
   }
 
   /**
+   * Whether Quarto reported the documents' code cells, which it does from
+   * version 1.5 on.
+   */
+  get reportsCodeCells(): boolean {
+    const docs = this.documents();
+    return (
+      docs.length > 0 && docs.every(({ info }) => info.codeCells !== undefined)
+    );
+  }
+
+  /**
    * Languages of the documents' code cells. A knitr document can run
    * `{python}` cells through reticulate, which `engines` doesn't show.
    */
@@ -240,17 +292,20 @@ export class QuartoInspectOutput {
     );
   }
 
-  /**
-   * Documents whose front matter has `resources:`. Quarto expands those
-   * globs only when the document itself is inspected.
-   */
+  /** Documents whose front matter has `resources:`. */
   documentsDeclaringResources(): string[] {
     return this.documents()
-      .filter(({ info }) => {
-        const globs = info.metadata?.resources;
-        return Array.isArray(globs) ? globs.length > 0 : !!globs;
-      })
+      .filter(({ info }) => declaresResources(info.metadata))
       .map(({ docPath }) => docPath);
+  }
+
+  /**
+   * Whether _quarto.yml has `resources:` outside `project:`, which apply to
+   * every document. Quarto reports their matches only when a document is
+   * inspected, unlike those under `project:`.
+   */
+  configDeclaresResources(): boolean {
+    return declaresResources(this.data.project?.config ?? this.data.config);
   }
 
   prePostRenderFiles(): string[] {
