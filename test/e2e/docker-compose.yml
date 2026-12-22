@@ -51,8 +51,7 @@ services:
   # Workbench Release Container
   workbench-release:
     container_name: publisher-e2e.workbench-release
-    image: posit/workbench:ubuntu-22.04
-    platform: linux/amd64
+    image: posit/workbench:ubuntu-26.04
     extra_hosts:
       - "connect-publisher-e2e:host-gateway"
     ports:
