@@ -221,8 +221,8 @@ dev-mock:
 # =====================================================================
 # Workbench-specific commands
 # These commands use the Workbench services defined in docker-compose.yml
-# The Workbench images include the default user: rstudio/rstudio 
-# as documented here: https://hub.docker.com/r/rstudio/rstudio-workbench
+# The test user is rstudio/rstudio, set in docker-compose.yml
+# Image docs: https://github.com/posit-dev/images-workbench/tree/main/workbench
 # =====================================================================
 
 # Pull the Workbench container image

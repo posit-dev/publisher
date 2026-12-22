@@ -34,7 +34,7 @@ Cypress.Commands.add("checkPositronExtension", () => {
 
 /**
  * Logs into Workbench using default credentials and waits for the UI to load
- * Uses the default Workbench username/password as documented here: https://hub.docker.com/r/rstudio/rstudio-workbench
+ * Uses the test user configured in docker-compose.yml
  * @param {string} username - The username to login with (defaults to "rstudio")
  * @param {string} password - The password to login with (defaults to "rstudio")
  */
