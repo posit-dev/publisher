@@ -21,11 +21,11 @@ EOF
 
 echo "Global Positron settings configured successfully."
 
-# Add to the beginning of workbench-entrypoint.sh (before starting the service)
-# Set ownership to rstudio user (UID 10000, created by supervisord)
-# Using UID because user doesn't exist yet at entrypoint time
-echo "Setting ownership of content-workspace to rstudio user (UID 10000)"
-chown -R 10000:10000 /content-workspace
+# Give the test user ownership of the workspace. Use the UID because startup.sh,
+# which runs later, creates the user. 10000 is the image's default UID.
+TESTUSER_UID="${PWB_TESTUSER_UID:-10000}"
+echo "Setting ownership of content-workspace to the test user (UID $TESTUSER_UID)"
+chown -R "$TESTUSER_UID:$TESTUSER_UID" /content-workspace
 
 # Start Posit Workbench using supervisord (the default command for the image)
 echo "Starting Posit Workbench..."
