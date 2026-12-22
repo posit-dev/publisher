@@ -156,6 +156,48 @@ describe("PlanDeploymentTool", () => {
     expect(JSON.stringify(data)).not.toContain("SECRET");
   });
 
+  test("lists the app object names to choose from when it can't tell", async () => {
+    const { resolveDeployTarget } = await import("src/inspect/deployTarget");
+    vi.mocked(resolveDeployTarget).mockResolvedValueOnce({
+      status: "needs-entrypoint-object",
+      message: "Could not tell which object is the app.",
+      candidates: ["public", "admin"],
+    });
+    // @ts-expect-error minimal PublisherState mock for the unit test
+    const tool = new PlanDeploymentTool(state);
+    const res = await tool.invoke(
+      { input: { directory: "." } } as LanguageModelToolInvocationOptions<{
+        directory?: string;
+      }>,
+      {} as CancellationToken,
+    );
+    expect(parse(res).candidates).toEqual([
+      {
+        entrypoint: "app.py",
+        contentType: "python-shiny",
+        title: "app",
+        entrypointObjectCandidates: ["public", "admin"],
+        note: "Could not tell which object is the app.",
+      },
+    ]);
+  });
+
+  test("still lists a candidate as detected when resolving it fails", async () => {
+    const { resolveDeployTarget } = await import("src/inspect/deployTarget");
+    vi.mocked(resolveDeployTarget).mockRejectedValueOnce(new Error("boom"));
+    // @ts-expect-error minimal PublisherState mock for the unit test
+    const tool = new PlanDeploymentTool(state);
+    const res = await tool.invoke(
+      { input: { directory: "." } } as LanguageModelToolInvocationOptions<{
+        directory?: string;
+      }>,
+      {} as CancellationToken,
+    );
+    expect(parse(res).candidates).toEqual([
+      { entrypoint: "app.py", contentType: "python-shiny", title: "app" },
+    ]);
+  });
+
   test("excludes Connect Cloud credentials while the setting is disabled", async () => {
     enableConnectCloud.mockReturnValueOnce(false);
     const cloudState = {

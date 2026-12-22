@@ -312,4 +312,82 @@ describe("resolveDeployTarget", () => {
       expect(target.result.configuration.entrypointObjectRef).toBe("b.app:app");
     }
   });
+
+  test("a projectDir for an app at the top of the workspace is rejected", async () => {
+    writeFiles(tmp, {
+      "app.py": "from flask import Flask\napp = Flask(__name__)\n",
+    });
+    const detected = await inspectEntrypoint(tmp, ".", "app.py");
+    expect(
+      await resolveDeployTarget(detected, tmp, { projectDir: "sub" }),
+    ).toEqual({
+      status: "invalid",
+      error: expect.stringContaining("app.py is at the top of the workspace"),
+    });
+  });
+
+  test("a projectDir can differ only for Python apps", async () => {
+    writeFiles(tmp, { "my site/index.html": "<html></html>\n" });
+    const detected = await inspectEntrypoint(tmp, "my site", "index.html");
+    expect(
+      await resolveDeployTarget(detected, tmp, { projectDir: "." }),
+    ).toEqual({
+      status: "invalid",
+      error: expect.stringContaining("must be deployed from my site"),
+    });
+    // Naming the folder it is already in is fine.
+    expect(
+      await resolveDeployTarget(detected, tmp, { projectDir: "my site" }),
+    ).toMatchObject({ status: "ok", result: { projectDir: "my site" } });
+  });
+
+  test("rejects an entrypointObject that isn't a Python name", async () => {
+    writeFiles(tmp, {
+      "app.py": "from flask import Flask\napp = Flask(__name__)\n",
+    });
+    const detected = await inspectEntrypoint(tmp, ".", "app.py");
+    expect(
+      await resolveDeployTarget(detected, tmp, { entrypointObject: "app()" }),
+    ).toEqual({
+      status: "invalid",
+      error: expect.stringContaining('entrypointObject "app()"'),
+    });
+  });
+
+  test("rejects an entrypointObject for content without an app object", async () => {
+    writeFiles(tmp, { "app.py": "import streamlit as st\nst.write('hi')\n" });
+    const detected = await inspectEntrypoint(tmp, ".", "app.py");
+    expect(detected.configuration.type).toBe(ContentType.PYTHON_STREAMLIT);
+    expect(
+      await resolveDeployTarget(detected, tmp, { entrypointObject: "app" }),
+    ).toEqual({
+      status: "invalid",
+      error: expect.stringContaining("entrypointObject applies only to"),
+    });
+  });
+
+  test("rejects an entrypointObject in a file that can't be a module", async () => {
+    writeFiles(tmp, {
+      "my app.py": "from flask import Flask\napi = Flask(__name__)\n",
+    });
+    const detected = await inspectEntrypoint(tmp, ".", "my app.py");
+    expect(
+      await resolveDeployTarget(detected, tmp, { entrypointObject: "api" }),
+    ).toEqual({
+      status: "invalid",
+      error: expect.stringContaining("can't import my app.py as a module"),
+    });
+  });
+
+  test("rejects a result with no entrypoint", async () => {
+    writeFiles(tmp, {
+      "app.py": "from flask import Flask\napp = Flask(__name__)\n",
+    });
+    const detected = await inspectEntrypoint(tmp, ".", "app.py");
+    detected.configuration.entrypoint = undefined;
+    expect(await resolveDeployTarget(detected, tmp)).toEqual({
+      status: "invalid",
+      error: "The entrypoint is not set.",
+    });
+  });
 });
