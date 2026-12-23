@@ -6,24 +6,13 @@ import { ContentType } from "src/api/types/configurations";
 import { ContentTypeDetector, PartialConfig } from "../types";
 import { globDir } from "../helpers/globDir";
 import { hasPythonImports } from "../helpers/pythonImports";
+import { shinyExpressEntrypoint } from "src/api/types/entrypoint";
 
 const shinyExpressImportRE =
   /(import\s+shiny.express)|(from\s+shiny.express\s+import)|(from\s+shiny\s+import.*\bexpress\b)/;
 
-const invalidPythonIdentifierRE = /(^[0-9]|[^A-Za-z0-9])/g;
-
 export function hasShinyExpressImport(content: string): boolean {
   return shinyExpressImportRE.test(content);
-}
-
-function shinyExpressEntrypoint(entrypoint: string): string {
-  const safeEntrypoint = entrypoint.replace(
-    invalidPythonIdentifierRE,
-    (match) => {
-      return `_${match.charCodeAt(0).toString(16)}_`;
-    },
-  );
-  return "shiny.express.app:" + safeEntrypoint;
 }
 
 export class PyShinyDetector implements ContentTypeDetector {

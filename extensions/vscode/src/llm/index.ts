@@ -91,6 +91,8 @@ export function registerLLMTooling(
             "contentType",
             "deploymentName",
             "configurationName",
+            "projectDir",
+            "entrypointObject",
           ]),
         ),
     ),

@@ -40,7 +40,10 @@ import {
   excludedFileTooltip,
   includedFileTooltip,
 } from "src/components/views/projectFiles/tooltips";
-import { isConfigurationError } from "../../../../../../src/api";
+import {
+  entrypointFile,
+  isConfigurationError,
+} from "../../../../../../src/api";
 
 /**
  * This component is used for list virtualization. It must be reactive to the
@@ -103,7 +106,7 @@ const isBeingRemoved = computed(() => {
 const isEntrypoint = computed((): boolean => {
   const config = home.selectedConfiguration;
   if (config != undefined && !isConfigurationError(config)) {
-    return props.file.id === config.configuration.entrypoint;
+    return props.file.id === entrypointFile(config.configuration);
   }
   return false;
 });
