@@ -108,6 +108,10 @@ import { HomeViewProvider } from "./homeView";
 let configs: Configuration[];
 let records: PreContentRecord[];
 
+// Like the real loaders, accept either path separator on Windows.
+const sameDir = (a: string, b: string) =>
+  path.normalize(a) === path.normalize(b);
+
 function addDeployment(
   projectDir: string,
   configurationName: string,
@@ -172,10 +176,10 @@ describe("HomeViewProvider.handleFileInitiatedDeploymentSelection", () => {
     configs = [];
     records = [];
     vi.mocked(loadAllConfigurations).mockImplementation((dir) =>
-      Promise.resolve(configs.filter((c) => c.projectDir === dir)),
+      Promise.resolve(configs.filter((c) => sameDir(c.projectDir, dir))),
     );
     vi.mocked(loadAllDeployments).mockImplementation((dir) =>
-      Promise.resolve(records.filter((r) => r.projectDir === dir)),
+      Promise.resolve(records.filter((r) => sameDir(r.projectDir, dir))),
     );
   });
 
