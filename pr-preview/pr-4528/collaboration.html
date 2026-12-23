@@ -377,7 +377,10 @@ ul.task-list li input[type="checkbox"] {
    
   <ul>
   <li><a href="#configuration-and-deployment-files" id="toc-configuration-and-deployment-files" class="nav-link active" data-scroll-target="#configuration-and-deployment-files">Configuration and Deployment files</a></li>
-  <li><a href="#with-source-control" id="toc-with-source-control" class="nav-link" data-scroll-target="#with-source-control">With source control</a></li>
+  <li><a href="#with-source-control" id="toc-with-source-control" class="nav-link" data-scroll-target="#with-source-control">With source control</a>
+  <ul class="collapse">
+  <li><a href="#source-details-on-posit-connect" id="toc-source-details-on-posit-connect" class="nav-link" data-scroll-target="#source-details-on-posit-connect">Source details on Posit Connect</a></li>
+  </ul></li>
   <li><a href="#without-source-control" id="toc-without-source-control" class="nav-link" data-scroll-target="#without-source-control">Without source control</a></li>
   <li><a href="#tips" id="toc-tips" class="nav-link" data-scroll-target="#tips">Tips</a>
   <ul class="collapse">
@@ -424,6 +427,17 @@ ul.task-list li input[type="checkbox"] {
 <p>Configuration and Deployment files found in <code>.posit/publish</code> are intended to be committed into source repositories.</p>
 <p>Once tracked in source control, anyone with access can easily collaborate on the same content.</p>
 <p>After a deploy, be sure to commit any changes to the Configuration and Deployment files. Keeping them in sync with the content on Posit Connect ensures that collaborators have the most up-to-date details to continue where others left off.</p>
+<section id="source-details-on-posit-connect" class="level3">
+<h3 class="anchored" data-anchor-id="source-details-on-posit-connect">Source details on Posit Connect</h3>
+<p>When you deploy from a git repository to Posit Connect 2025.12.0 or later, Posit Publisher sends these details with the bundle, so Connect can show which source a deployment came from:</p>
+<ul>
+<li>The repository URL, from the <code>origin</code> remote. Any credentials in the URL are removed, and SSH addresses are converted to the matching <code>https</code> web address.</li>
+<li>The branch.</li>
+<li>The commit, and the first line of its message.</li>
+</ul>
+<p>The commit has a <code>-dirty</code> suffix when any file in the project directory has uncommitted changes, or is untracked. Changes to Posit Publisher’s own files in <code>.posit/</code> don’t count.</p>
+<p>Posit Publisher runs the <code>git</code> on your <code>PATH</code>, and only uses a repository at or below the workspace folder that holds the project. If <code>git</code> isn’t installed or no such repository is found, the deployment proceeds without these details.</p>
+</section>
 </section>
 <section id="without-source-control" class="level2">
 <h2 class="anchored" data-anchor-id="without-source-control">Without source control</h2>
