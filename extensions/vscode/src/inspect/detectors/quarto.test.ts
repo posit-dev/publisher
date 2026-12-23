@@ -743,7 +743,7 @@ describe("QuartoDetector", () => {
       };
     }
 
-    const projectDir = path.join(path.sep, "quarto site");
+    const projectDir = path.resolve(path.sep, "quarto site");
     const inProject = (relPath: string) =>
       path.join(projectDir, ...relPath.split("/"));
 
@@ -901,10 +901,16 @@ resource_files:
       pages,
     });
 
+    // The path `quarto inspect` was run on, in the platform's form: the
+    // detector may pass a page's path with forward slashes on Windows
+    function inspectArg(args: string[]): string {
+      return path.resolve(args[1] ?? "");
+    }
+
     // Answers `quarto inspect <path>` from the given outputs, keyed by path
     function mockInspect(outputs: Record<string, string>) {
       mockExecFile.mockImplementation((_cmd: string, args: string[]) => {
-        const stdout = outputs[args[1] ?? ""];
+        const stdout = outputs[inspectArg(args)];
         return stdout === undefined
           ? Promise.reject(new Error(`unexpected inspect of ${args[1]}`))
           : Promise.resolve({ stdout });
@@ -912,7 +918,9 @@ resource_files:
     }
 
     function inspectedPaths(): string[] {
-      return mockExecFile.mock.calls.map((args) => String(args[1]?.[1]));
+      return mockExecFile.mock.calls.map((args) =>
+        path.resolve(String(args[1]?.[1])),
+      );
     }
 
     function enoent(filePath: string): Promise<never> {
@@ -1013,7 +1021,7 @@ resource_files:
     });
 
     test("inspects pages for their `resources:` at most four at a time", async () => {
-      const siteDir = path.join(path.sep, "many pages");
+      const siteDir = path.resolve(path.sep, "many pages");
       const inSite = (relPath: string) =>
         path.join(siteDir, ...relPath.split("/"));
       // Nine pages each with their own `resources:`: batches of 4, 4 and 1
@@ -1061,7 +1069,7 @@ resource_files:
         maxInFlight = Math.max(maxInFlight, inFlight);
         await new Promise((resolve) => setImmediate(resolve));
         inFlight--;
-        const stdout = outputs[args[1] ?? ""];
+        const stdout = outputs[inspectArg(args)];
         if (stdout === undefined) {
           throw new Error(`unexpected inspect of ${args[1]}`);
         }
@@ -1090,7 +1098,7 @@ resource_files:
     function failInspectOf(failingPath: string) {
       const outputs = siteOutputs;
       mockExecFile.mockImplementation((_cmd: string, args: string[]) => {
-        const inspectPath = args[1] ?? "";
+        const inspectPath = inspectArg(args);
         const stdout = outputs[inspectPath];
         return inspectPath === failingPath || stdout === undefined
           ? Promise.reject(inspectTimeout(inspectPath))
@@ -1139,7 +1147,7 @@ resource_files:
     });
 
     test("a document outside a project is inspected on its own", async () => {
-      const docDir = path.join(path.sep, "my docs");
+      const docDir = path.resolve(path.sep, "my docs");
       const docPath = path.join(docDir, "doc.qmd");
       const docSource = `---
 title: "Doc"
@@ -1250,7 +1258,7 @@ read.csv("data.csv")
 
     // A site whose pages under notes/ get `resources:` from elsewhere than
     // their front matter, which Quarto expands only when a page is inspected
-    const notesDir = path.join(path.sep, "notes site");
+    const notesDir = path.resolve(path.sep, "notes site");
     const inNotes = (relPath: string) =>
       path.join(notesDir, ...relPath.split("/"));
 
@@ -1397,7 +1405,7 @@ read.csv("data.csv")
     });
 
     test("every page of a website gets the project's files, render scripts and static alternative", async () => {
-      const siteDir = path.join(path.sep, "my website");
+      const siteDir = path.resolve(path.sep, "my website");
       const inSite = (relPath: string) =>
         path.join(siteDir, ...relPath.split("/"));
       const sources: Record<string, string> = {
