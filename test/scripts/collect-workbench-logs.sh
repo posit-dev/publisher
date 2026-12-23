@@ -5,7 +5,7 @@ set -uo pipefail
 # Prints a summary and saves everything under test/e2e/logs/workbench-diagnostics.
 #
 # CI logs and artifacts are public, so don't add anything here that could
-# contain the license.
+# contain the license itself.
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../e2e" || exit 1
 

@@ -147,7 +147,7 @@ just pull-workbench
 just e2e --env grepTags="@uses-positron"
 ```
 
-To use Workbench manually, run `just start-workbench`. It starts a fresh container, installs the newest `.vsix` from `dist/` (or the ones you pass), and prints the URL and login. Set `WORKBENCH_IMAGE` or `WORKBENCH_LICENSE_FILE` to override the defaults.
+To use Workbench manually, run `just start-workbench`. It starts a fresh container, installs the newest `.vsix` from `dist/`, and prints the URL and login. Set `WORKBENCH_IMAGE` or `WORKBENCH_LICENSE_FILE` to override the defaults.
 
 ## Testing Against Specific Connect Versions
 

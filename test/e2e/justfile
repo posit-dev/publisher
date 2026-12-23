@@ -229,8 +229,8 @@ pull-workbench:
     docker compose pull workbench
 
 # Start a fresh Workbench container with Publisher installed, and print its URL and login
-start-workbench *vsix:
-    @../scripts/start-workbench.sh {{ vsix }}
+start-workbench:
+    @../scripts/start-workbench.sh
 
 # Stop and remove the Workbench container
 remove-workbench:

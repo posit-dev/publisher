@@ -6,5 +6,7 @@
   "extensions.autoCheckUpdates": false,
   "update.showReleaseNotes": false,
   "update.mode": "none",
-  "telemetry.telemetryLevel": "off"
+  "telemetry.telemetryLevel": "off",
+  "quarto.path": "/usr/lib/rstudio-server/bin/quarto/bin/quarto",
+  "terminal.integrated.defaultProfile.linux": "bash"
 }
