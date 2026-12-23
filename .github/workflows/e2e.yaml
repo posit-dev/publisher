@@ -145,7 +145,7 @@ jobs:
       - name: Pull Workbench (release row only)
         if: matrix.connect-version == 'release'
         working-directory: test/e2e
-        run: just pull-workbench "release"
+        run: just pull-workbench
 
       - name: Start code-server container
         working-directory: test/e2e
@@ -154,7 +154,7 @@ jobs:
       - name: Start Workbench (release row only)
         if: matrix.connect-version == 'release'
         working-directory: test/e2e
-        run: just start-workbench "release"
+        run: just start-workbench
 
       - name: Wait for code-server to be ready
         run: |
@@ -194,12 +194,6 @@ jobs:
             echo "Waiting for extension installation (attempt $i/30)..."
             sleep 1
           done
-
-      - name: Install Workbench Positron extension (release row only)
-        if: matrix.connect-version == 'release'
-        working-directory: test/e2e
-        run: |
-          just install-positron-extension "release"
 
       - name: Prepare test environment
         working-directory: test/e2e
@@ -319,7 +313,7 @@ jobs:
       - name: Extract Positron logs from Workbench container
         if: failure() && steps.run_tests.outcome == 'failure' && matrix.connect-version == 'release'
         working-directory: test/e2e
-        run: just extract-positron-logs release
+        run: just extract-positron-logs
 
       - name: Change log permissions for artifact upload
         if: failure() && steps.run_tests.outcome == 'failure'

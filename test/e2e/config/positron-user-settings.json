@@ -1,0 +1,10 @@
+{
+  "security.workspace.trust.enabled": false,
+  "security.workspace.trust.banner": "never",
+  "security.workspace.trust.startupPrompt": "never",
+  "extensions.autoUpdate": false,
+  "extensions.autoCheckUpdates": false,
+  "update.showReleaseNotes": false,
+  "update.mode": "none",
+  "telemetry.telemetryLevel": "off"
+}

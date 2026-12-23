@@ -95,7 +95,7 @@ e2e-open:
 build-images:
     docker build -f Dockerfile.base --tag e2ebase --platform linux/amd64 .
     docker compose build code-server
-    just pull-workbench "release"
+    just pull-workbench
 
 build-publisher:
     just ../../
@@ -220,43 +220,22 @@ dev-mock:
 
 # =====================================================================
 # Workbench-specific commands
-# These commands use the Workbench services defined in docker-compose.yml
-# The workbench-release test user is rstudio/rstudio, set in docker-compose.yml
+# These use the workbench service defined in docker-compose.yml
 # Image docs: https://github.com/posit-dev/images-workbench/tree/main/workbench
 # =====================================================================
 
 # Pull the Workbench container image
-pull-workbench service="release":
-    docker compose pull workbench-{{ service }}
+pull-workbench:
+    docker compose pull workbench
 
-# Start a Workbench container
-start-workbench service="release":
-    ../scripts/start-workbench.sh "{{ service }}"
+# Start a fresh Workbench container with Publisher installed, and print its URL and login
+start-workbench *vsix:
+    @../scripts/start-workbench.sh {{ vsix }}
 
-# Stop a Workbench container
-stop-workbench service="release":
-    docker compose stop workbench-{{ service }}
+# Stop and remove the Workbench container
+remove-workbench:
+    docker compose rm --stop --force workbench
 
-# Remove Workbench containers
-remove-workbench service="release":
-    #!/usr/bin/env bash
-    set -euo pipefail
-
-    # First stop the container
-    just stop-workbench "{{ service }}"
-
-    # Remove the container
-    docker compose rm -f workbench-{{ service }}
-
-# Install Publisher extension in a running Workbench container
-install-positron-extension service="release":
-    ../scripts/install-positron-extension.sh "{{ service }}"
-
-# Check if publisher extension is installed in Positron
-# This command is designed to work from any directory (Cypress or command line)
-check-positron-extension:
-    ../scripts/check-positron-extension.sh
-
-# Extract Positron logs from Workbench container
-extract-positron-logs service="release":
-    ../scripts/extract-positron-logs.sh "{{ service }}"
+# Extract Positron logs from the Workbench container
+extract-positron-logs:
+    ../scripts/extract-positron-logs.sh

@@ -14,7 +14,6 @@ describe(
       cy.clearupDeployments();
       // Reset and restart the Workbench container before each test to ensure a clean state
       cy.restartWorkbench();
-      cy.checkPositronExtension();
       cy.visitAndLoginToWorkbench();
       cy.startPositronSession();
     });
