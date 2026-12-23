@@ -29,9 +29,6 @@ if ! [ -f "$license" ] || ! [ -s "$license" ]; then
     log "ERROR: No Workbench license found at $license (relative to test/e2e)"
     exit 1
 fi
-# Compose treats a relative path without a leading ./ as a volume name
-WORKBENCH_LICENSE_FILE=$(realpath "$license")
-export WORKBENCH_LICENSE_FILE
 
 collect_logs_on_failure() {
     if [ $? -ne 0 ]; then
