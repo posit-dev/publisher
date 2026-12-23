@@ -50,17 +50,7 @@ compose() { docker compose --project-directory "$E2E_DIR" "$@"; }
 log "Starting Workbench..."
 if ! compose up -d --force-recreate --wait --wait-timeout "$START_TIMEOUT" workbench >&2; then
     log "ERROR: Workbench did not become healthy within ${START_TIMEOUT}s"
-    # CI logs are public, so don't print anything that could identify the license:
-    # only these fields of its status, and no INFO lines from the server log
-    log "=== License status ==="
-    compose exec -T workbench /usr/lib/rstudio-server/bin/license-manager status 2>&1 |
-        grep -iE '^(status|expiration|days-left):' >&2 || log "No license status reported"
-    log "=== Container logs ==="
-    compose logs --no-color --tail 100 workbench >&2 || true
-    log "=== Workbench server errors ==="
-    # Read from inside the container because the host user may not have permission
-    compose exec -T workbench grep -E ' (WARNING|ERROR) ' /var/log/rstudio/rstudio-server/rserver.log |
-        tail -n 20 >&2 || true
+    "$SCRIPT_DIR/collect-workbench-logs.sh" >&2 || true
     exit 1
 fi
 

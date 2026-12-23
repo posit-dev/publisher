@@ -236,6 +236,10 @@ start-workbench *vsix:
 remove-workbench:
     docker compose rm --stop --force workbench
 
+# Collect container output and logs from the Workbench container, even if it exited
+collect-workbench-logs:
+    ../scripts/collect-workbench-logs.sh
+
 # Extract Positron logs from the Workbench container
 extract-positron-logs:
     ../scripts/extract-positron-logs.sh

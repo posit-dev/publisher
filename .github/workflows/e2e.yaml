@@ -310,19 +310,25 @@ jobs:
         working-directory: test/e2e
         run: docker compose logs code-server || true
 
+      # If Workbench fails to start, start-workbench has already collected these
+      - name: Collect Workbench logs
+        if: failure() && steps.run_tests.outcome == 'failure' && matrix.connect-version == 'release'
+        working-directory: test/e2e
+        run: just collect-workbench-logs
+
       - name: Extract Positron logs from Workbench container
         if: failure() && steps.run_tests.outcome == 'failure' && matrix.connect-version == 'release'
         working-directory: test/e2e
         run: just extract-positron-logs
 
       - name: Change log permissions for artifact upload
-        if: failure() && steps.run_tests.outcome == 'failure'
+        if: failure()
         run: |
           sudo chown -R $USER:$USER test/e2e/logs
 
       - name: Save test logs as artifacts
         uses: actions/upload-artifact@v7
-        if: failure() && steps.run_tests.outcome == 'failure'
+        if: failure()
         with:
           name: e2e-logs-${{ matrix.name || matrix.connect-version }}
           path: test/e2e/logs/
