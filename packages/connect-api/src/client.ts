@@ -1,5 +1,6 @@
 // Copyright (C) 2026 by Posit Software, PBC.
 
+import crypto from "crypto";
 import https from "https";
 import { Readable } from "stream";
 import type { ClientRequest, IncomingMessage } from "http";
@@ -105,10 +106,12 @@ const knownAppModes = new Set([
  */
 export class ConnectAPI {
   private readonly client: AxiosInstance;
+  private readonly usesTokenAuth: boolean;
 
   constructor(options: ConnectAPIOptions) {
     const hasApiKey = !!options.apiKey;
     const hasToken = !!options.token && !!options.privateKey;
+    this.usesTokenAuth = hasToken;
     const hasSnowflake = !!options.snowflakeToken;
     const hasBearer = !!options.accessToken;
 
@@ -177,8 +180,9 @@ export class ConnectAPI {
         // Extract the path from the url (which is relative to baseURL)
         const path = reqConfig.url ?? "/";
 
-        // The signature covers a base64 MD5 of the exact bytes Connect
-        // receives. Streamed bodies (large bundle uploads) can't be hashed
+        // The signature covers a base64 MD5 of the request body; for a
+        // multipart bundle upload, Connect checks it against the archive
+        // part alone. Streamed bodies (large bundle uploads) can't be hashed
         // here, so the caller must precompute the checksum and pass it as the
         // X-Content-Checksum header; we sign that value. For in-memory bodies
         // we hash directly — using raw bytes for Buffer/Uint8Array (bundle
@@ -496,6 +500,14 @@ export class ConnectAPI {
    * `checksum` is sent as X-Content-Checksum so token-auth request signing can
    * cover the body without re-reading it.
    *
+   * With `metadata` (bundle metadata such as `source`, `source_repo`,
+   * `source_branch`, `source_commit`, `source_description`; Connect 2025.12.0
+   * or later, so callers should gate on the server version), the body is
+   * instead `multipart/form-data`: an `archive` part streamed from `body`,
+   * then a `metadata` part holding a JSON object of strings. Connect checks
+   * X-Content-Checksum against the archive part, so it is sent only with token
+   * auth, whose request signing needs it, as rsconnect-python does.
+   *
    * `maxRedirects: 0` keeps axios on its native http/https transport, which
    * truly streams the body. The default follow-redirects transport buffers the
    * entire request body in memory (so it can replay it on a redirect), which
@@ -507,19 +519,36 @@ export class ConnectAPI {
     contentLength: number,
     checksum: string,
     signal?: AbortSignal,
+    metadata?: Record<string, string>,
   ): Promise<AxiosResponse<BundleDTO>> {
+    let headers: Record<string, string | number> = {
+      "Content-Type": "application/gzip",
+      "Content-Length": contentLength,
+      "X-Content-Checksum": checksum,
+    };
+    if (metadata) {
+      const { prefix, suffix, contentType } = multipartBundleEnvelope(metadata);
+      const archive = body;
+      // for-await destroys `archive` if the body is destroyed partway through.
+      body = Readable.from(
+        (async function* () {
+          yield prefix;
+          for await (const chunk of archive) {
+            yield chunk;
+          }
+          yield suffix;
+        })(),
+      );
+      headers = {
+        "Content-Type": contentType,
+        "Content-Length": prefix.length + contentLength + suffix.length,
+        ...(this.usesTokenAuth ? { "X-Content-Checksum": checksum } : {}),
+      };
+    }
     return this.client.post<BundleDTO>(
       `/__api__/v1/content/${contentId}/bundles`,
       body,
-      {
-        headers: {
-          "Content-Type": "application/gzip",
-          "Content-Length": contentLength,
-          "X-Content-Checksum": checksum,
-        },
-        maxRedirects: 0,
-        signal,
-      },
+      { headers, maxRedirects: 0, signal },
     );
   }
 
@@ -708,6 +737,38 @@ export class ConnectAPI {
 
     return { general, user, application, scheduler, python, r, quarto, nodejs };
   }
+}
+
+/**
+ * Builds the bytes that surround the archive in a multipart bundle upload:
+ * everything before the archive bytes (`prefix`) and everything after
+ * (`suffix`, which carries the metadata part and the closing boundary).
+ */
+export function multipartBundleEnvelope(
+  metadata: Record<string, string>,
+  boundary: string = crypto.randomBytes(16).toString("hex"),
+): { prefix: Buffer; suffix: Buffer; contentType: string } {
+  const CRLF = "\r\n";
+  const prefix = Buffer.from(
+    `--${boundary}${CRLF}` +
+      `Content-Disposition: form-data; name="archive"; filename="bundle.tar.gz"${CRLF}` +
+      `Content-Type: application/gzip${CRLF}` +
+      CRLF,
+  );
+  const suffix = Buffer.from(
+    CRLF +
+      `--${boundary}${CRLF}` +
+      `Content-Disposition: form-data; name="metadata"${CRLF}` +
+      CRLF +
+      JSON.stringify(metadata) +
+      CRLF +
+      `--${boundary}--${CRLF}`,
+  );
+  return {
+    prefix,
+    suffix,
+    contentType: `multipart/form-data; boundary=${boundary}`,
+  };
 }
 
 /** Detect TLS/certificate errors from axios error codes. */

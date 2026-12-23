@@ -142,6 +142,23 @@ export class TypeScriptDirectClient implements ConnectContractClient {
         return { bundleId: data.id };
       }
 
+      case Method.UploadBundleWithMetadata: {
+        const bundleData = Buffer.from(params.bundleData as Uint8Array);
+        const checksum = crypto
+          .createHash("md5")
+          .update(bundleData)
+          .digest("base64");
+        const { data } = await c.uploadBundle(
+          ContentID(params.contentId as string),
+          Readable.from(bundleData),
+          bundleData.length,
+          checksum,
+          undefined,
+          params.metadata as Record<string, string>,
+        );
+        return { bundleId: data.id };
+      }
+
       case Method.LatestBundleID: {
         // Uses contentDetails since there's no dedicated endpoint;
         // maps bundle_id → bundleId to match contract expectations

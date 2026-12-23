@@ -3,7 +3,11 @@
 import crypto from "crypto";
 import { Readable } from "stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ConnectAPI, SessionExpiredError } from "./client.js";
+import {
+  ConnectAPI,
+  SessionExpiredError,
+  multipartBundleEnvelope,
+} from "./client.js";
 import { ContentID, BundleID, TaskID } from "./types.js";
 import type { UserDTO, ContentDetailsDTO } from "./types.js";
 
@@ -1046,6 +1050,123 @@ describe("uploadBundle", () => {
     await expect(
       client.uploadBundle(contentId, Readable.from(Buffer.from([1])), 1, "x=="),
     ).rejects.toThrow();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// uploadBundle with metadata
+// ---------------------------------------------------------------------------
+
+async function readAll(stream: Readable): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of stream) {
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+describe("multipartBundleEnvelope", () => {
+  it("frames the archive followed by a JSON metadata part", () => {
+    const { prefix, suffix, contentType } = multipartBundleEnvelope(
+      { source: "git", source_commit: "abc" },
+      "BOUNDARY",
+    );
+    expect(contentType).toBe("multipart/form-data; boundary=BOUNDARY");
+    const body = Buffer.concat([prefix, Buffer.from("TARBALL"), suffix]);
+    expect(body.toString()).toBe(
+      "--BOUNDARY\r\n" +
+        'Content-Disposition: form-data; name="archive"; filename="bundle.tar.gz"\r\n' +
+        "Content-Type: application/gzip\r\n" +
+        "\r\n" +
+        "TARBALL\r\n" +
+        "--BOUNDARY\r\n" +
+        'Content-Disposition: form-data; name="metadata"\r\n' +
+        "\r\n" +
+        '{"source":"git","source_commit":"abc"}\r\n' +
+        "--BOUNDARY--\r\n",
+    );
+  });
+
+  it("generates a random boundary by default", () => {
+    const a = multipartBundleEnvelope({}).contentType;
+    const b = multipartBundleEnvelope({}).contentType;
+    expect(a).not.toBe(b);
+  });
+});
+
+describe("uploadBundle with metadata", () => {
+  const contentId = ContentID("content-123");
+  const archiveBytes = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0x01]);
+  const archiveChecksum = crypto
+    .createHash("md5")
+    .update(archiveBytes)
+    .digest("base64");
+
+  it("streams a multipart body around the archive", async () => {
+    const bundleResponse = { id: "bundle-42", content_guid: contentId };
+    mockRequest.mockResolvedValue(jsonResponse(bundleResponse));
+    const metadata = { source: "git", source_branch: "main" };
+
+    const client = createClient();
+    const { data } = await client.uploadBundle(
+      contentId,
+      Readable.from([archiveBytes]),
+      archiveBytes.length,
+      archiveChecksum,
+      undefined,
+      metadata,
+    );
+
+    expect(data).toEqual(bundleResponse);
+    const call = mockRequest.mock.calls[0][0];
+    expect(call.url).toBe(`/__api__/v1/content/${contentId}/bundles`);
+    expect(call.method).toBe("POST");
+    expect(call.maxRedirects).toBe(0);
+    expect(call.data).toBeInstanceOf(Readable);
+
+    const contentType: string = call.headers["Content-Type"];
+    expect(contentType).toMatch(/^multipart\/form-data; boundary=[0-9a-f]+$/);
+
+    const body = await readAll(call.data);
+    expect(call.headers["Content-Length"]).toBe(body.length);
+    expect(body.includes(archiveBytes)).toBe(true);
+    expect(body.toString()).toContain(JSON.stringify(metadata));
+  });
+
+  it("sends no X-Content-Checksum with API key auth", async () => {
+    mockRequest.mockResolvedValue(jsonResponse({ id: "b" }));
+    const client = createClient();
+    await client.uploadBundle(
+      contentId,
+      Readable.from([archiveBytes]),
+      archiveBytes.length,
+      archiveChecksum,
+      undefined,
+      { source: "git" },
+    );
+    const call = mockRequest.mock.calls[0][0];
+    expect(call.headers["X-Content-Checksum"]).toBeUndefined();
+  });
+
+  it("signs the archive's checksum with token auth", async () => {
+    mockRequest.mockResolvedValue(jsonResponse({ id: "b" }));
+    const { privateKeyBase64 } = generateTestKeyPair();
+    const client = new ConnectAPI({
+      url: BASE_URL,
+      token: "Tabc123",
+      privateKey: privateKeyBase64,
+    });
+    await client.uploadBundle(
+      contentId,
+      Readable.from([archiveBytes]),
+      archiveBytes.length,
+      archiveChecksum,
+      undefined,
+      { source: "git" },
+    );
+    const config = mockRequest.mock.calls[0][0] as Record<string, unknown>;
+    const signedHeaders = config._signedHeaders as Record<string, string>;
+    expect(signedHeaders["X-Content-Checksum"]).toBe(archiveChecksum);
   });
 });
 

@@ -30,6 +30,11 @@ import {
 
 import { readPythonRequirements } from "./dependencies";
 import {
+  GitMetadata,
+  detectGitMetadata,
+  serverSupportsBundleMetadata,
+} from "./gitMetadata";
+import {
   CanceledError,
   buildManifest,
   buildBundleArchive,
@@ -81,6 +86,9 @@ export type ConnectPublishOptions = {
   secrets?: Record<string, string>;
   /** Path to the R executable, if available. */
   rPath?: string;
+  /** Look for the project's git repository no higher than this directory,
+   * for source control metadata. Omit to send none. */
+  gitSearchRoot?: string;
   /** Positron IDE R settings (for repo URL computation). */
   positronR?: PositronRSettings;
   /** Makes sure renv is installed before scanning R dependencies without a lockfile. */
@@ -109,6 +117,7 @@ export async function connectPublish({
   existingCreatedAt,
   secrets,
   rPath,
+  gitSearchRoot,
   positronR,
   ensureRenv,
   clientVersion,
@@ -598,6 +607,22 @@ export async function connectPublish({
     // finally block below, regardless of how publishing ends.
     lastStep = "uploadBundle";
     onProgress({ step: "uploadBundle", status: "start" });
+    let gitMetadata: GitMetadata | undefined;
+    if (
+      gitSearchRoot &&
+      serverSupportsBundleMetadata(settings.general.version)
+    ) {
+      gitMetadata = await detectGitMetadata(projectDir, gitSearchRoot, signal);
+    }
+    await throwIfCanceled();
+    if (gitMetadata) {
+      onProgress({
+        step: "uploadBundle",
+        status: "log",
+        message: "Including source control metadata",
+        data: gitMetadata,
+      });
+    }
     onProgress({
       step: "uploadBundle",
       status: "log",
@@ -610,6 +635,7 @@ export async function connectPublish({
       bundleSize,
       bundleChecksum,
       signal,
+      gitMetadata,
     );
     const bundleId = BundleID(bundleDTO.id);
     record.bundleId = bundleDTO.id;
