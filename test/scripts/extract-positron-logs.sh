@@ -1,23 +1,18 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
-# Extract Positron logs from Workbench container
-# Usage: extract-positron-logs.sh <service>
+# Copy Positron logs from the Workbench container to test/e2e/logs/positron
 
-SERVICE="${1:-release}"
+cd "$(dirname "${BASH_SOURCE[0]}")/../e2e"
 
-# Check if container is running
-if ! docker ps | grep "publisher-e2e.workbench-$SERVICE" | grep -q "Up"; then
-    echo "Container publisher-e2e.workbench-$SERVICE is not running, skipping log extraction"
+if ! user=$(docker compose exec -T workbench printenv PWB_TESTUSER); then
+    echo "Workbench is not running, skipping log extraction"
     exit 0
 fi
 
-# Create logs directory
-mkdir -p ./logs/positron-$SERVICE
-
-# Extract logs from container
-if docker cp publisher-e2e.workbench-$SERVICE:/home/rstudio/.local/state/positron/logs/. ./logs/positron-$SERVICE/ 2>/dev/null; then
-    echo "✅ Positron logs extracted to ./logs/positron-$SERVICE/"
+mkdir -p ./logs/positron
+if docker compose cp "workbench:/home/$user/.local/state/positron/logs/." ./logs/positron/; then
+    echo "Positron logs extracted to test/e2e/logs/positron/"
 else
     echo "No Positron logs found in container"
 fi

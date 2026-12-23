@@ -24,47 +24,28 @@ services:
       retries: 20
       start_period: 10s
 
-  # Workbench Preview Container
-  workbench-preview:
-    container_name: publisher-e2e.workbench-preview
-    image: rstudio/rstudio-workbench-preview:ubuntu2204-preview
-    platform: linux/amd64
+  # Workbench, for the Positron tests. Start it with `just start-workbench`.
+  workbench:
+    container_name: publisher-e2e.workbench
+    image: ${WORKBENCH_IMAGE:-posit/workbench:ubuntu-26.04}
     extra_hosts:
       - "connect-publisher-e2e:host-gateway"
     ports:
       - "8787:8787"
+    environment:
+      # The image creates this user at startup. This is the only place the name
+      # and password are set; scripts and tests read them from the container.
+      - PWB_TESTUSER=publisher
+      - PWB_TESTUSER_PASSWD=publisher
     volumes:
-      - ./licenses/workbench-license.lic:/var/lib/rstudio-server/license.lic
-      - ./logs/workbench-preview:/var/log/rstudio/rstudio-server
+      # Long form because the short form treats a path like licenses/foo.lic as a volume name
+      - type: bind
+        source: ${WORKBENCH_LICENSE_FILE:-./licenses/workbench-license.lic}
+        target: /etc/rstudio-server/license.lic
+      - ./logs/workbench:/var/log/rstudio/rstudio-server
       - ./config/workbench-logging.conf:/etc/rstudio/logging.conf
+      - ./config/positron-user-settings.json:/etc/rstudio/positron-user-settings.json
       - ./content-workspace:/content-workspace
-      - ./workbench-entrypoint.sh:/workbench-entrypoint.sh
-      - ../../dist:/vsix-tmp
-    entrypoint: ["/workbench-entrypoint.sh"]
-    healthcheck:
-      test: ["CMD", "curl", "-sf", "http://localhost:8787/health-check"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-      start_period: 15s
-
-  # Workbench Release Container
-  workbench-release:
-    container_name: publisher-e2e.workbench-release
-    image: rstudio/rstudio-workbench:ubuntu2204
-    platform: linux/amd64
-    extra_hosts:
-      - "connect-publisher-e2e:host-gateway"
-    ports:
-      - "8787:8787"
-    volumes:
-      - ./licenses/workbench-license.lic:/var/lib/rstudio-server/license.lic
-      - ./logs/workbench-release:/var/log/rstudio/rstudio-server
-      - ./config/workbench-logging.conf:/etc/rstudio/logging.conf
-      - ./content-workspace:/content-workspace
-      - ./workbench-entrypoint.sh:/workbench-entrypoint.sh
-      - ../../dist:/vsix-tmp
-    entrypoint: ["/workbench-entrypoint.sh"]
     healthcheck:
       test: ["CMD", "curl", "-sf", "http://localhost:8787/health-check"]
       interval: 5s

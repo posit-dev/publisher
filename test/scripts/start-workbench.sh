@@ -1,51 +1,74 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Start a Workbench container
-# Usage: start-workbench.sh <service>
+# Start a fresh Workbench container with the newest Publisher .vsix from dist/
+# installed in Positron. Any existing Workbench container is replaced.
+#
+# Environment (used by docker-compose.yml):
+#   WORKBENCH_IMAGE         Image to run
+#   WORKBENCH_LICENSE_FILE  Path to the license file, absolute or relative to test/e2e
+#
+# Prints WORKBENCH_URL, WORKBENCH_USER and WORKBENCH_PASSWORD as KEY=value lines
+# on stdout. Everything else goes to stderr.
 
-SERVICE="${1:-release}"
+START_TIMEOUT=90 # seconds
 
-# Create directories for volumes if they do not exist
-mkdir -p ./logs/workbench-$SERVICE
-mkdir -p ./licenses
+cd "$(dirname "${BASH_SOURCE[0]}")/../e2e"
 
-# Check if license file exists and is valid (not just a placeholder)
-if [ ! -s ./licenses/workbench-license.lic ] || [ "$(wc -l < ./licenses/workbench-license.lic)" -lt 2 ]; then
-    echo "WARNING: Valid Workbench license file not found at ./licenses/workbench-license.lic"
-    echo "You must have a valid Workbench license file to use the containers without license errors."
-    echo "Please add a valid license file before starting the container."
-    echo ""
-fi
+log() { echo "$@" >&2; }
 
-echo "Starting Workbench $SERVICE container..."
-docker compose up -d workbench-$SERVICE
-
-echo "Waiting for container to become healthy..."
-# Docker compose has built-in healthcheck support
-
-# Simple approach: Loop with a counter, no external tools needed
-MAX_ATTEMPTS=180  # 90 seconds (180 * 0.5s)
-attempts=0
-
-while [ $attempts -lt $MAX_ATTEMPTS ]; do
-    if docker compose ps | grep "workbench-$SERVICE" | grep -q "healthy"; then
-        echo ""
-        echo "✅ Workbench $SERVICE is healthy and ready!"
-        break
-    fi
-    echo -n "."
-    sleep 0.5
-    attempts=$((attempts + 1))
-done
-
-# Check if we timed out
-if [ $attempts -eq $MAX_ATTEMPTS ]; then
-    echo ""
-    echo "⚠️ Timed out waiting for container to become healthy"
-    echo "Check container logs with: docker logs publisher-e2e.workbench-$SERVICE"
+# shellcheck disable=SC2012
+vsix=$(ls -t ../../dist/*.vsix 2>/dev/null | head -n 1 || true)
+if [ -z "$vsix" ]; then
+    log "ERROR: No .vsix found in dist/. Build one with: just build-publisher"
     exit 1
 fi
-echo ""
 
-echo "Access Workbench at: http://localhost:8787"
+license="${WORKBENCH_LICENSE_FILE:-./licenses/workbench-license.lic}"
+if ! [ -f "$license" ] || ! [ -s "$license" ]; then
+    log "ERROR: No Workbench license found at $license (relative to test/e2e)"
+    exit 1
+fi
+
+collect_logs_on_failure() {
+    if [ $? -ne 0 ]; then
+        log "ERROR: Workbench setup failed, collecting logs..."
+        ../scripts/collect-workbench-logs.sh >&2 || true
+    fi
+}
+trap collect_logs_on_failure EXIT
+
+log "Starting Workbench..."
+docker compose up -d --force-recreate --wait --wait-timeout "$START_TIMEOUT" workbench >&2
+
+# The image creates the test user from these variables
+user=$(docker compose exec -T workbench printenv PWB_TESTUSER)
+password=$(docker compose exec -T workbench printenv PWB_TESTUSER_PASSWD)
+
+log "Preparing /content-workspace for $user..."
+docker compose exec -T -e TARGET_USER="$user" workbench bash -ec '
+    cd /content-workspace
+    rm -rf .cache .config .duckdb .ipython .local .positron-server .vscode
+    chown -R "$TARGET_USER:" .
+' >&2
+
+log "Installing $(basename "$vsix")..."
+docker compose cp "$vsix" workbench:/tmp/publisher.vsix >&2
+docker compose exec -T workbench chmod a+r /tmp/publisher.vsix
+# --login sets HOME, which is where the extension gets installed
+docker compose exec -T workbench su --login "$user" -c \
+    "/usr/lib/rstudio-server/bin/positron-server/bundled/bin/positron-server --install-extension /tmp/publisher.vsix --force" >&2
+
+# The installer can exit 0 without installing, so check for the version we expect
+version=$(node -p "require('../../extensions/vscode/package.json').version")
+if ! docker compose exec -T workbench su --login "$user" -c \
+    "ls -d ~/.positron-server/extensions/posit.publisher-$version" >&2; then
+    log "ERROR: Publisher $version is not installed. Installed extensions:"
+    docker compose exec -T workbench su --login "$user" -c "ls ~/.positron-server/extensions" >&2 || true
+    exit 1
+fi
+
+log "Workbench is ready"
+echo "WORKBENCH_URL=http://localhost:8787"
+echo "WORKBENCH_USER=$user"
+echo "WORKBENCH_PASSWORD=$password"

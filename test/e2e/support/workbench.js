@@ -4,236 +4,59 @@
  * Support file containing Workbench-specific Cypress commands
  */
 
+// Login for the running container, set by restartWorkbench
+let workbenchLogin;
+
 /**
- * Check if the Publisher extension is installed in Positron
- * This command ensures tests fail quickly if the extension isn't properly installed
+ * Logs into Workbench as the container's test user and waits for the UI to load
+ * Requires restartWorkbench to have run first
  */
-Cypress.Commands.add("checkPositronExtension", () => {
-  // Get the project root directory so we can run justfile commands
-  const e2eDir = Cypress.config("fileServerFolder");
+Cypress.Commands.add("visitAndLoginToWorkbench", () => {
+  const { username, password } = workbenchLogin;
+  cy.log(`Logging into Workbench as ${username}`);
 
-  cy.log("Checking if Publisher extension is installed...");
+  cy.visit("/");
 
-  cy.shell(`cd "${e2eDir}" && just check-positron-extension`, {
-    failOnNonZeroExit: false,
-    timeout: 20_000,
-  }).then((result) => {
-    cy.log(`Check extension result: exit code ${result.exitCode}`);
-    cy.log(result.stdout);
+  // Enter credentials and submit the form
+  cy.get("#username").type(username);
+  cy.get("#password").type(password);
+  cy.get("#signinbutton").click();
 
-    if (result.stderr) {
-      cy.log(`Error output: ${result.stderr}`);
-    }
+  // Wait for the main workbench UI to load
+  cy.get("button").contains("New Session").should("be.visible");
 
-    expect(
-      result.exitCode,
-      "Extension check failed - publisher extension not installed",
-    ).to.equal(0);
-  });
+  cy.log("Successfully logged into Workbench");
 });
 
 /**
- * Logs into Workbench using default credentials and waits for the UI to load
- * Uses the default Workbench username/password as documented here: https://hub.docker.com/r/rstudio/rstudio-workbench
- * @param {string} username - The username to login with (defaults to "rstudio")
- * @param {string} password - The password to login with (defaults to "rstudio")
- */
-Cypress.Commands.add(
-  "visitAndLoginToWorkbench",
-  (username = "rstudio", password = "rstudio") => {
-    cy.log(`Logging into Workbench as ${username}`);
-
-    cy.visit("/");
-
-    // Enter credentials and submit the form
-    cy.get("#username").type(username);
-    cy.get("#password").type(password);
-    cy.get("#signinbutton").click();
-
-    // Wait for the main workbench UI to load
-    cy.get("button").contains("New Session").should("be.visible");
-
-    cy.log("Successfully logged into Workbench");
-  },
-);
-
-/**
- * Clean up Workbench data files and directories to ensure a fresh state
- * Uses Docker exec to run the cleanup inside the container so the container must be running this ensures proper
- * permissions regardless of local or CI environment
- */
-Cypress.Commands.add("cleanupWorkbenchData", () => {
-  cy.log("Cleaning up Workbench data");
-
-  // First check if the container is running
-  cy.shell(
-    "docker ps | grep publisher-e2e.workbench-release || echo 'not-running'",
-    {
-      failOnNonZeroExit: false,
-    },
-  ).then((result) => {
-    if (result.stdout.includes("not-running")) {
-      // Container is not running, fail with a clear error message
-      throw new Error(
-        "Cannot clean up Workbench data - container 'publisher-e2e.workbench-release' is not running. " +
-          "This command requires a running container to execute properly.",
-      );
-    }
-
-    // Define paths to clean up
-    const cleanupPaths = [
-      ".cache",
-      ".config",
-      ".duckdb",
-      ".ipython",
-      ".local",
-      ".positron-server",
-      ".vscode",
-    ];
-
-    cy.shell(
-      `docker exec publisher-e2e.workbench-release bash -c "cd /content-workspace && rm -rf ${cleanupPaths.join(" ")}"`,
-      {
-        failOnNonZeroExit: false,
-      },
-    ).then((result) => {
-      cy.log(`Cleanup directories result: exit code ${result.exitCode}`);
-      if (result.stderr) cy.log(`Cleanup stderr: ${result.stderr}`);
-
-      // Fail if the docker exec command itself fails, which would indicate a problem with Docker or the container
-      // not with the file operations inside the container
-      if (result.exitCode !== 0) {
-        throw new Error(
-          `Failed to execute cleanup in container: ${result.stderr}`,
-        );
-      }
-    });
-  });
-});
-
-/**
- * Cleans up and restarts the Workbench container to ensure a fresh state
- * This function stops the current container, removes any test data, and starts a fresh container
- * with clean state. It handles container lifecycle operations using the justfile commands
- *
+ * Replaces the Workbench container with a fresh one that has the Publisher extension installed
+ * All of the setup is in test/scripts/start-workbench.sh, which prints the login to use
  */
 Cypress.Commands.add("restartWorkbench", () => {
-  // Cleanup the data while the container is still running
-  cy.cleanupWorkbenchData();
-
-  cy.log("Stopping and removing Workbench container");
-  cy.shell(`just remove-workbench release`, {
-    failOnNonZeroExit: false,
-    timeout: 10_000,
-  }).then((result) => {
-    cy.log(`Remove workbench result: exit code ${result.exitCode}`);
-    cy.log(
-      `Remove workbench stdout: ${result.stdout.substring(0, 1000)}${result.stdout.length > 1000 ? "..." : ""}`,
-    );
-    if (result.stderr) {
-      cy.log(`Remove workbench stderr: ${result.stderr}`);
-    }
-
-    // For container removal, we don't need to fail the test if it returns non-zero
-    // since the container might not exist yet, just log the result
-    if (result.exitCode !== 0) {
-      cy.log(
-        `Warning: remove-workbench command returned non-zero exit code: ${result.exitCode}`,
-      );
-    }
-  });
-
-  // Start a fresh container, the justfile command includes a health check wait
   cy.log("Starting fresh Workbench container");
 
-  // Add global error logging for better debugging in CI
-  let startTime = Date.now();
-  cy.on("fail", (err) => {
-    if (err.message && err.message.includes("start-workbench")) {
-      const duration = (Date.now() - startTime) / 1000;
-      cy.log(
-        `ERROR: Container start failed after ${duration}s with: ${err.message}`,
-      );
-      cy.task(
-        "log",
-        `Container start failed after ${duration}s: ${err.message}`,
-      );
-
-      // Check the container status to get additional information
-      cy.shell("docker ps -a | grep workbench", {
-        failOnNonZeroExit: false,
-      }).then((statusResult) => {
-        cy.log(
-          `Container status: ${statusResult.stdout || "No container found"}`,
-        );
-      });
-
-      // Get container logs if possible
-      cy.shell(
-        "docker logs publisher-e2e.workbench-release 2>&1 | tail -n 50",
-        {
-          failOnNonZeroExit: false,
-        },
-      ).then((logsResult) => {
-        cy.log(
-          `Container logs (last 50 lines): ${logsResult.stdout || "No logs available"}`,
-        );
-      });
-    }
-    throw err; // Re-throw the error to continue normal Cypress error handling
-  });
-
-  cy.shell(`just start-workbench release`, {
+  cy.shell("just start-workbench", {
     failOnNonZeroExit: false,
-    timeout: 100_000, // Increased to give buffer beyond the justfile timeout (90s)
-  }).then((result) => {
-    // Cancel the error handler
-    cy.removeAllListeners("fail");
-
-    // Always log output regardless of success/failure
-    cy.log(
-      `Start workbench result: exit code ${result.exitCode} (took ${(Date.now() - startTime) / 1000}s)`,
-    );
-    cy.log(
-      `Start workbench stdout: ${result.stdout.substring(0, 1000)}${result.stdout.length > 1000 ? "..." : ""}`,
-    );
-    if (result.stderr) {
-      cy.log(`Start workbench stderr: ${result.stderr}`);
-    }
-
-    // Fail the test with a more descriptive message if the command failed
-    if (result.exitCode !== 0) {
+    timeout: 180_000, // The script allows 90s for startup, plus the extension install
+  }).then(({ exitCode, stdout, stderr }) => {
+    if (exitCode !== 0) {
       throw new Error(
-        `Failed to start Workbench container. Exit code: ${result.exitCode}. See logs above for details.`,
+        `Failed to start Workbench. Exit code: ${exitCode}\n${stderr}`,
       );
     }
-  });
 
-  // Install the Publisher extension
-  cy.log("Installing Publisher extension in Workbench");
-  cy.shell(`just install-positron-extension release`, {
-    failOnNonZeroExit: false,
-    timeout: 30_000,
-  }).then((result) => {
-    cy.log(`Install extension result: exit code ${result.exitCode}`);
-    cy.log(
-      `Install extension stdout: ${result.stdout.substring(0, 1000)}${result.stdout.length > 1000 ? "..." : ""}`,
+    const outputs = Object.fromEntries(
+      stdout.split("\n").map((line) => {
+        const [key, ...value] = line.split("=");
+        return [key, value.join("=")];
+      }),
     );
-    if (result.stderr) {
-      cy.log(`Install extension stderr: ${result.stderr}`);
-    }
-
-    // Fail the test with a more descriptive message if the command failed
-    if (result.exitCode !== 0) {
-      throw new Error(
-        `Failed to install Workbench extension. Exit code: ${result.exitCode}. See logs above for details.`,
-      );
-    }
+    workbenchLogin = {
+      username: outputs.WORKBENCH_USER,
+      password: outputs.WORKBENCH_PASSWORD,
+    };
+    cy.log("Workbench is ready");
   });
-
-  cy.log(
-    "Workbench container started and ready with clean data and Publisher extension installed",
-  );
 });
 
 /**

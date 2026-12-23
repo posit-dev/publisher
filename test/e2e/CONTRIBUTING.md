@@ -140,14 +140,14 @@ Require PCC credentials configured in `config/staging-pccqa.json`. To skip local
 
 ### Workbench Tests (`@uses-positron`)
 
-Require the Workbench container:
+Require a [Workbench license](#workbench-license-optional) and a built extension. The tests start their own Workbench container:
 
 ```bash
-just pull-workbench release
-just start-workbench release
-just install-positron-extension release
+just pull-workbench
 just e2e --env grepTags="@uses-positron"
 ```
+
+To use Workbench manually, run `just start-workbench`. It starts a fresh container, installs the newest `.vsix` from `dist/`, and prints the URL and login. Set `WORKBENCH_IMAGE` or `WORKBENCH_LICENSE_FILE` to override the defaults.
 
 ## Testing Against Specific Connect Versions
 

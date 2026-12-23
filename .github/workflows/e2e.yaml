@@ -145,7 +145,7 @@ jobs:
       - name: Pull Workbench (release row only)
         if: matrix.connect-version == 'release'
         working-directory: test/e2e
-        run: just pull-workbench "release"
+        run: just pull-workbench
 
       - name: Start code-server container
         working-directory: test/e2e
@@ -154,7 +154,7 @@ jobs:
       - name: Start Workbench (release row only)
         if: matrix.connect-version == 'release'
         working-directory: test/e2e
-        run: just start-workbench "release"
+        run: just start-workbench
 
       - name: Wait for code-server to be ready
         run: |
@@ -194,12 +194,6 @@ jobs:
             echo "Waiting for extension installation (attempt $i/30)..."
             sleep 1
           done
-
-      - name: Install Workbench Positron extension (release row only)
-        if: matrix.connect-version == 'release'
-        working-directory: test/e2e
-        run: |
-          just install-positron-extension "release"
 
       - name: Prepare test environment
         working-directory: test/e2e
@@ -316,19 +310,25 @@ jobs:
         working-directory: test/e2e
         run: docker compose logs code-server || true
 
+      # If Workbench setup fails, start-workbench has already collected these
+      - name: Collect Workbench logs
+        if: failure() && steps.run_tests.outcome == 'failure' && matrix.connect-version == 'release'
+        working-directory: test/e2e
+        run: just collect-workbench-logs
+
       - name: Extract Positron logs from Workbench container
         if: failure() && steps.run_tests.outcome == 'failure' && matrix.connect-version == 'release'
         working-directory: test/e2e
-        run: just extract-positron-logs release
+        run: just extract-positron-logs
 
       - name: Change log permissions for artifact upload
-        if: failure() && steps.run_tests.outcome == 'failure'
+        if: failure()
         run: |
           sudo chown -R $USER:$USER test/e2e/logs
 
       - name: Save test logs as artifacts
         uses: actions/upload-artifact@v7
-        if: failure() && steps.run_tests.outcome == 'failure'
+        if: failure()
         with:
           name: e2e-logs-${{ matrix.name || matrix.connect-version }}
           path: test/e2e/logs/
