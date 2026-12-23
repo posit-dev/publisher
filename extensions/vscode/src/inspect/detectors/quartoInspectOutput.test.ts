@@ -95,7 +95,7 @@ describe("QuartoInspectOutput.documentsDeclaringResources", () => {
   // Quarto leaves `resources:` in a document's metadata as written: a string
   // for one glob, a list for several
   test("finds documents with `resources:` as a string or a non-empty list", () => {
-    const projectDir = path.join(path.sep, "my project");
+    const projectDir = path.resolve(path.sep, "my project");
     const output = makeOutput({
       dir: projectDir,
       fileInformation: {
