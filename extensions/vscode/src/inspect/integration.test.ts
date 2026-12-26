@@ -1563,3 +1563,210 @@ describe(
     });
   },
 );
+
+// ---------------------------------------------------------------------------
+// Quarto website, inspected by the real `quarto inspect`
+//
+// The unit tests in detectors/quarto.test.ts answer `quarto inspect` with
+// JSON copied from Quarto. These run Quarto itself on the same website, so
+// they fail if Quarto stops reporting what the detector relies on: include
+// targets resolved from the page, `resources:` expanded only when a page is
+// inspected, and extensions that ship with Quarto listed by absolute path.
+// `quarto inspect` reads code cells without running them, so none of these
+// need R or Python.
+// ---------------------------------------------------------------------------
+
+const quartoWebsite: Record<string, string> = {
+  "_quarto.yml": `project:
+  type: website
+  output-dir: _site
+  resources:
+    - "assets/*.txt"
+website:
+  title: "Site"
+`,
+  "index.qmd": `---
+title: "Home"
+resource_files:
+  - assets/a.txt
+---
+
+Welcome to the site.
+`,
+  "rstuff.qmd": `---
+title: "R stuff"
+---
+
+\`\`\`{r}
+summary(mtcars)
+\`\`\`
+`,
+  "reticulate.qmd": `---
+title: "Reticulate"
+---
+
+\`\`\`{r}
+library(reticulate)
+\`\`\`
+
+\`\`\`{python}
+import sys
+print(sys.version)
+\`\`\`
+`,
+  "posts/q.qmd": `---
+title: "Q"
+resources:
+  - extra.bin
+resource_files:
+  - data.csv
+---
+
+{{< include parts/_sub.qmd >}}
+`,
+  "posts/parts/_sub.qmd": `Sub.
+
+{{< include _leaf.qmd >}}
+
+{{< include /includes/_shared.qmd >}}
+`,
+  "posts/_leaf.qmd": "Leaf (posts dir).\n",
+  "posts/parts/_leaf.qmd": "Leaf (parts dir).\n",
+  "includes/_shared.qmd": "Shared.\n",
+  "assets/a.txt": "x\n",
+  "posts/extra.bin": "x\n",
+  "posts/data.csv": "a,b\n",
+};
+
+/** Write quartoWebsite into a directory with a space in its name. */
+async function writeQuartoWebsite(dir: string): Promise<string> {
+  const siteDir = path.join(dir, "quarto site");
+  for (const [relPath, text] of Object.entries(quartoWebsite)) {
+    const file = path.join(siteDir, ...relPath.split("/"));
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, text, "utf-8");
+  }
+  return siteDir;
+}
+
+describe("Quarto website with real quarto inspect", { timeout: 60_000 }, () => {
+  let quartoAvailable = false;
+
+  beforeAll(async () => {
+    quartoAvailable = await isExecutableAvailable("quarto");
+  });
+
+  function inspectWebsite(entrypoint: string) {
+    return withTempDir(async (dir) => {
+      const siteDir = await writeQuartoWebsite(dir);
+      const results = await inspectProject({ projectDir: siteDir, entrypoint });
+      expect(results).toHaveLength(1);
+      return results[0]!.configuration;
+    });
+  }
+
+  test("a page as entrypoint gets the whole project's engines and files", async ({
+    skip,
+  }) => {
+    if (!quartoAvailable) skip();
+    const cfg = await inspectWebsite("index.qmd");
+    expect(cfg.type).toBe(ContentType.QUARTO_STATIC);
+    expect(cfg.entrypoint).toBe("index.qmd");
+    expect(cfg.title).toBe("Home");
+    expect(cfg.quarto?.engines).toEqual(["knitr", "markdown"]);
+    expect(cfg.r).toBeDefined();
+    expect(cfg.files).toEqual(
+      expect.arrayContaining([
+        "/_quarto.yml",
+        "/index.qmd",
+        "/rstuff.qmd",
+        "/reticulate.qmd",
+        "/posts/q.qmd",
+      ]),
+    );
+  });
+
+  test("a knitr page with {python} cells gets Python but not jupyter", async ({
+    skip,
+  }) => {
+    if (!quartoAvailable) skip();
+    const cfg = await inspectWebsite("reticulate.qmd");
+    expect(cfg.r).toBeDefined();
+    expect(cfg.python).toBeDefined();
+    expect(cfg.quarto?.engines).toEqual(["knitr", "markdown"]);
+  });
+
+  test("includes the files a website's pages include, use and list", async ({
+    skip,
+  }) => {
+    if (!quartoAvailable) skip();
+    const cfg = await inspectWebsite("_quarto.yml");
+    expect(cfg.entrypoint).toBe(".");
+    expect(cfg.files).toEqual(
+      expect.arrayContaining([
+        // Includes, the nested one resolved from the page's directory
+        "/posts/parts/_sub.qmd",
+        "/posts/_leaf.qmd",
+        "/includes/_shared.qmd",
+        // `resources:` of the project and of a page
+        "/assets/a.txt",
+        "/posts/extra.bin",
+        // A page's resource_files, resolved from the page's directory
+        "/posts/data.csv",
+      ]),
+    );
+    expect(cfg.files).not.toContain("/posts/parts/_leaf.qmd");
+    expect(cfg.files).not.toContain("/data.csv");
+    // Nothing outside the project, such as the extensions Quarto ships with
+    const outside = (cfg.files ?? []).filter(
+      (f) => f.includes("..") || f.includes("julia-engine"),
+    );
+    expect(outside).toEqual([]);
+  });
+
+  // `resources:` from a directory's _metadata.yml, and from _quarto.yml
+  // outside `project:`, are expanded only when a page is inspected
+  test("includes _metadata.yml files and what `resources:` outside front matter match", async ({
+    skip,
+  }) => {
+    if (!quartoAvailable) skip();
+    const site: Record<string, string> = {
+      "_quarto.yml": `project:
+  type: website
+format:
+  html:
+    resources:
+      - "shared/*.txt"
+`,
+      "index.qmd": '---\ntitle: "Home"\n---\n',
+      "notes/_metadata.yml": 'resources:\n  - "*.csv"\n',
+      "notes/n.qmd": '---\ntitle: "N"\n---\n',
+      "notes/n.csv": "a\n",
+      "notes/deep/d.qmd": '---\ntitle: "D"\n---\n',
+      "notes/deep/d.csv": "a\n",
+      "shared/s.txt": "x\n",
+      "other.csv": "a\n",
+    };
+    const cfg = await withTempDir(async (dir) => {
+      for (const [relPath, text] of Object.entries(site)) {
+        const file = path.join(dir, ...relPath.split("/"));
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, text, "utf-8");
+      }
+      const results = await inspectProject({
+        projectDir: dir,
+        entrypoint: "index.qmd",
+      });
+      return results[0]!.configuration;
+    });
+    expect(cfg.files).toEqual(
+      expect.arrayContaining([
+        "/notes/_metadata.yml",
+        "/notes/n.csv",
+        "/notes/deep/d.csv",
+        "/shared/s.txt",
+      ]),
+    );
+    expect(cfg.files).not.toContain("/other.csv");
+  });
+});

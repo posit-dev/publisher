@@ -23,7 +23,7 @@ function makeOutput(
     files: { input: [], configResources: [] },
     ...overrides,
   };
-  return new QuartoInspectOutput(JSON.stringify(base));
+  return new QuartoInspectOutput(JSON.stringify(base), path.join("/project"));
 }
 
 describe("QuartoInspectOutput.fileAssetsDir", () => {
@@ -67,5 +67,51 @@ describe("QuartoInspectOutput.fileAssetsDir", () => {
     const input = path.join("/project", "subdir", "report.html");
     const result = await output.fileAssetsDir(input);
     expect(result).toBe(path.join("/project", "subdir", "report_files"));
+  });
+});
+
+describe("QuartoInspectOutput.codeCellLanguages", () => {
+  // Quarto lists the cells of an included file with the including page's,
+  // naming the file they came from
+  test("reports the languages of every document's cells, included ones too", () => {
+    const output = makeOutput({
+      engines: ["knitr"],
+      fileInformation: {
+        "page.qmd": {
+          codeCells: [
+            { file: "page.qmd", language: "r", source: "1\n" },
+            { file: "_py.qmd", language: "python", source: "print(1)\n" },
+          ],
+        },
+        "other.qmd": { codeCells: [{ language: "R", source: "2\n" }] },
+        "plain.qmd": {},
+      },
+    });
+    expect([...output.codeCellLanguages()].sort()).toEqual(["python", "r"]);
+  });
+});
+
+describe("QuartoInspectOutput.documentsDeclaringResources", () => {
+  // Quarto leaves `resources:` in a document's metadata as written: a string
+  // for one glob, a list for several
+  test("finds documents with `resources:` as a string or a non-empty list", () => {
+    const projectDir = path.resolve(path.sep, "my project");
+    const output = makeOutput({
+      dir: projectDir,
+      fileInformation: {
+        "one.qmd": { metadata: { resources: "data.bin" } },
+        "many.qmd": { metadata: { resources: ["a.bin", "b/*.txt"] } },
+        "empty.qmd": { metadata: { resources: [] } },
+        "blank.qmd": { metadata: { resources: "" } },
+        "none.qmd": { metadata: { title: "None" } },
+        "nometa.qmd": {},
+      },
+    });
+    expect(output.documentsDeclaringResources().sort()).toEqual(
+      [
+        path.join(projectDir, "many.qmd"),
+        path.join(projectDir, "one.qmd"),
+      ].sort(),
+    );
   });
 });
