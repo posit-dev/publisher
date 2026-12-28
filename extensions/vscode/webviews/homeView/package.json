@@ -8,7 +8,7 @@
     "test": "TZ=UTC vitest"
   },
   "dependencies": {
-    "axios": "^1.22.0",
+    "axios": "^1.23.0",
     "pinia": "^4.1.1",
     "vue": "^3.5.48",
     "vue-virtual-scroller": "2.0.0-beta.8"
@@ -29,8 +29,8 @@
     "jsdom": "^31.3.0",
     "sass-embedded": "^1.108.2",
     "typescript": "^7.0.2",
-    "vite": "^8.4.4",
+    "vite": "^8.4.6",
     "vitest": "^5.0.1",
-    "vue-tsc": "^3.4.3"
+    "vue-tsc": "^3.4.4"
   }
 }
