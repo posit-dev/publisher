@@ -27,7 +27,7 @@
     "@vue/test-utils": "^2.6.0",
     "@vue/tsconfig": "^0.9.1",
     "jsdom": "^31.3.0",
-    "sass-embedded": "^1.108.2",
+    "sass-embedded": "^2.3.0",
     "typescript": "^7.0.2",
     "vite": "^8.4.4",
     "vitest": "^5.0.1",
