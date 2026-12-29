@@ -1,5 +1,6 @@
 // Copyright (C) 2026 by Posit Software, PBC.
 
+import * as path from "path";
 import {
   CancellationToken,
   LanguageModelTool,
@@ -9,6 +10,8 @@ import {
 } from "vscode";
 import * as workspaces from "src/workspaces";
 import { inspectProject } from "src/inspect";
+import { resolveDeployTarget } from "src/inspect/deployTarget";
+import { selectedInterpreterPaths } from "./interpreterPaths";
 import {
   writeConfigToFile,
   createDeploymentRecord,
@@ -17,7 +20,16 @@ import {
   loadConfiguration,
 } from "src/toml";
 import { relativeProjectDir } from "src/toml/tomlHelpers";
-import { isConfigurationError, isContentRecordError } from "src/api";
+import {
+  ancestorDirs,
+  configDeploysFile,
+  toPosix,
+} from "src/utils/entrypointPaths";
+import {
+  entrypointFile,
+  isConfigurationError,
+  isContentRecordError,
+} from "src/api";
 import {
   Configuration,
   ConfigurationError,
@@ -26,6 +38,7 @@ import {
 import {
   AllContentRecordTypes,
   ContentRecordError,
+  ProductType,
   ServerType,
 } from "src/api/types/contentRecords";
 import { newConfigFileNameFromTitle, newDeploymentName } from "src/utils/names";
@@ -42,6 +55,12 @@ export interface DeployContentInput {
   contentType?: string;
   deploymentName?: string;
   configurationName?: string;
+  // Workspace-relative project root, when it should be a parent of
+  // `directory` (Python apps only). Defaults to the root Publisher suggests.
+  projectDir?: string;
+  // The app object for Flask, FastAPI, Dash, Shiny and Gradio apps, e.g.
+  // `api`. Defaults to the object Publisher finds.
+  entrypointObject?: string;
 }
 
 export type DeployToolResult =
@@ -52,15 +71,58 @@ export type DeployToolResult =
     }
   | { status: "needs-content-type"; message: string; candidates: string[] }
   | {
+      status: "needs-entrypoint-object" | "needs-project-dir";
+      message: string;
+      candidates: string[];
+    }
+  | {
       status: "success";
       deploymentName: string;
       configurationName: string;
+      // Workspace-relative folder that was deployed and holds the
+      // configuration. It can be a parent of the input `directory`.
+      projectDir: string;
+      warning?: string;
       contentId: string;
       dashboardUrl: string;
       directUrl: string;
       logsUrl: string;
     }
   | { status: "failed"; error: string };
+
+/**
+ * Find the folder that holds an existing configuration for an entrypoint in
+ * `relDir`: that folder, or the nearest parent with a configuration of that
+ * name that deploys the entrypoint. Gives `relDir` when there is none.
+ */
+async function findConfigDir(
+  configName: string,
+  relDir: string,
+  entrypoint: string,
+  root: string,
+): Promise<string> {
+  const own = await loadAllConfigurations(relDir, root);
+  if (own.some((c) => c.configurationName === configName)) {
+    return relDir;
+  }
+  for (const dir of ancestorDirs(relDir).slice(1)) {
+    const configs = await loadAllConfigurations(dir, root);
+    const found = configs.some(
+      (c) =>
+        !isConfigurationError(c) &&
+        c.configurationName === configName &&
+        configDeploysFile(
+          c.configuration,
+          dir,
+          path.posix.join(toPosix(relDir), entrypoint),
+        ),
+    );
+    if (found) {
+      return path.normalize(dir);
+    }
+  }
+  return relDir;
+}
 
 function isValidContentType(value: string): value is ContentType {
   const all: string[] = Object.values(ContentType);
@@ -157,6 +219,19 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
       const absDir = resolvedDir.absPath;
       const relDir = relativeProjectDir(absDir, root);
 
+      // The project root, when the caller set one above `directory`.
+      let projectDir: string | undefined;
+      if (isNonEmptyString(input.projectDir)) {
+        const resolvedRoot = workspaces.resolveWithinWorkspace(
+          root,
+          input.projectDir,
+        );
+        if (!resolvedRoot.ok) {
+          return { status: "failed", error: resolvedRoot.error };
+        }
+        projectDir = relativeProjectDir(resolvedRoot.absPath, root);
+      }
+
       let credential = this.state.findCredential(credentialName);
       if (!credential) {
         // planDeployment reads SecretStorage directly, while PublisherState
@@ -190,9 +265,15 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
       // Resolve the configuration: reuse an existing one, or create a new one.
       let configName = input.configurationName;
       if (configName) {
-        const existingConfig = await loadConfiguration(
+        projectDir ??= await findConfigDir(
           configName,
           relDir,
+          entrypoint,
+          root,
+        );
+        const existingConfig = await loadConfiguration(
+          configName,
+          projectDir,
           root,
         );
         if (existingConfig.configuration.productType !== expectedProductType) {
@@ -202,18 +283,21 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
           };
         }
       }
+      let warning: string | undefined;
       if (!configName) {
+        const interpreterPaths = await selectedInterpreterPaths();
         const inspections = await inspectProject({
           projectDir: absDir,
           entrypoint,
           relativeDir: relDir,
+          ...interpreterPaths,
         });
         const match = inspections.find(
-          (i) => i.configuration.entrypoint === entrypoint,
+          (i) => entrypointFile(i.configuration) === entrypoint,
         );
         if (!match) {
           const candidates = inspections
-            .map((i) => i.configuration.entrypoint)
+            .map((i) => entrypointFile(i.configuration))
             .filter(isNonEmptyString);
           const candidateMessage =
             candidates.length > 0
@@ -244,14 +328,40 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
           };
         }
 
+        // Settle the project root and app object, as the new-deployment
+        // wizard would without prompting.
+        const target = await resolveDeployTarget(
+          {
+            projectDir: relDir,
+            configuration: { ...match.configuration, type: chosenType },
+          },
+          root,
+          {
+            projectDir,
+            entrypointObject: input.entrypointObject,
+            connectCloud: expectedProductType === ProductType.CONNECT_CLOUD,
+            ...interpreterPaths,
+          },
+        );
+        if (target.status === "invalid") {
+          return { status: "failed", error: target.error };
+        }
+        if (target.status !== "ok") {
+          return target;
+        }
+        warning = target.warning;
+        projectDir = relativeProjectDir(
+          path.resolve(root, target.result.projectDir),
+          root,
+        );
+
         const configDetails = {
-          ...match.configuration,
-          type: chosenType,
-          title: input.title ?? match.configuration.title,
+          ...target.result.configuration,
+          title: input.title ?? target.result.configuration.title,
           productType: expectedProductType,
         };
 
-        const existingConfigs = await loadAllConfigurations(relDir, root);
+        const existingConfigs = await loadAllConfigurations(projectDir, root);
         const existingConfigNames = existingConfigs
           .filter(
             (c: Configuration | ConfigurationError): c is Configuration => {
@@ -263,13 +373,14 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
           configDetails.title || entrypoint,
           existingConfigNames,
         );
-        await writeConfigToFile(configName, relDir, root, configDetails);
+        await writeConfigToFile(configName, projectDir, root, configDetails);
       }
+      const deployDir = projectDir ?? relDir;
 
       // Resolve the deployment record: reuse or create.
       let deploymentName = input.deploymentName;
       if (!deploymentName) {
-        const existingDeployments = await loadAllDeployments(relDir, root);
+        const existingDeployments = await loadAllDeployments(deployDir, root);
         const existingNames = existingDeployments
           .filter(
             (
@@ -282,7 +393,7 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
         deploymentName = newDeploymentName(existingNames);
         await createDeploymentRecord({
           saveName: deploymentName,
-          projectDir: relDir,
+          projectDir: deployDir,
           rootDir: root,
           serverUrl: credential.url,
           serverType: credential.serverType,
@@ -299,7 +410,7 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
         deploymentName,
         credentialName,
         configName,
-        relDir,
+        deployDir,
         token,
       );
 
@@ -308,6 +419,8 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
           status: "success",
           deploymentName,
           configurationName: configName,
+          projectDir: deployDir,
+          ...(warning && { warning }),
           contentId: outcome.result.contentId,
           dashboardUrl: outcome.result.dashboardUrl,
           directUrl: outcome.result.directUrl,
@@ -317,7 +430,10 @@ export class DeployContentTool implements LanguageModelTool<DeployContentInput> 
       if (outcome.status === "canceled") {
         return { status: "failed", error: "Deployment was canceled." };
       }
-      return { status: "failed", error: outcome.message };
+      return {
+        status: "failed",
+        error: warning ? `${outcome.message} ${warning}` : outcome.message,
+      };
     } catch (error) {
       return {
         status: "failed",

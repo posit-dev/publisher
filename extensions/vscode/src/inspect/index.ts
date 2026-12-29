@@ -21,6 +21,12 @@ import { sortConfigs } from "./sorting";
 import { InspectOptions, PartialConfig } from "./types";
 import { defaultQuartoVersion } from "./detectors/quarto";
 import { ScriptLanguage } from "./helpers/quartoScriptFrontmatter";
+import {
+  entrypointFile,
+  isShinyExpressEntrypoint,
+  shinyExpressEntrypoint,
+} from "src/api/types/entrypoint";
+import { toPosix } from "src/utils/entrypointPaths";
 
 export type { ScriptLanguage };
 
@@ -206,6 +212,83 @@ export async function inspectManualScript(
   return {
     configuration: toConfigurationDetails(normalized),
     projectDir: relativeDir ?? ".",
+  };
+}
+
+export type RebaseOptions = {
+  pythonPath?: string;
+  rPath?: string;
+};
+
+/**
+ * Rebuild an inspection result for a Python entrypoint against a project
+ * root above the entrypoint's folder. The content type stays as detected;
+ * the rest is redone for the new root:
+ *
+ * - `projectDir` becomes the new root, so the configuration is written to
+ *   `<root>/.posit/publish/`.
+ * - `entrypoint` becomes the entrypoint's path relative to the new root.
+ *   Shiny Express gets a `shiny.express.app:` reference to that path in
+ *   `entrypointObjectRef`. (For other import-based types the caller sets the
+ *   `module:object` reference; see entrypointObjectRef.)
+ * - `files` is `*`: everything in the new root, less what the ignore files
+ *   exclude. The user picked that folder to deploy, so the bundle doesn't try
+ *   to guess which of its modules the app imports.
+ * - The title stays as it was, based on the entrypoint's folder.
+ * - The Python dependency and `rpy2` checks run again at the new root.
+ *
+ * @param result The inspection result for the entrypoint's own folder.
+ * @param workspaceRoot Absolute path of the workspace root.
+ * @param newRelRoot The new root, relative to the workspace root.
+ */
+export async function rebaseInspectionResult(
+  result: ConfigurationInspectionResult,
+  workspaceRoot: string,
+  newRelRoot: string,
+  options: RebaseOptions = {},
+): Promise<ConfigurationInspectionResult> {
+  const config = result.configuration;
+  const oldFile = entrypointFile(config);
+  if (!oldFile) {
+    throw new Error("Cannot change the project root without an entrypoint.");
+  }
+  const oldDir = toPosix(result.projectDir);
+  const newDir = toPosix(newRelRoot);
+  const entryRel = path.posix.join(oldDir, oldFile);
+  const entryFromRoot = path.posix.relative(newDir, entryRel);
+  if (entryFromRoot.startsWith("..") || path.posix.isAbsolute(entryFromRoot)) {
+    throw new Error(
+      `The project root ${newRelRoot} does not contain ${entryRel}.`,
+    );
+  }
+  const absRoot = path.resolve(workspaceRoot, newDir);
+
+  const partial: PartialConfig = {
+    type: config.type,
+    entrypoint: entryFromRoot,
+    title: config.title,
+    files: ["*"],
+    python: {},
+  };
+  if (
+    config.entrypointObjectRef &&
+    isShinyExpressEntrypoint(config.entrypointObjectRef)
+  ) {
+    partial.entrypointObjectRef = shinyExpressEntrypoint(entryFromRoot);
+  }
+
+  const normalized = await normalizeConfig(
+    partial,
+    absRoot,
+    options.pythonPath,
+    options.rPath,
+    entryFromRoot,
+  );
+  const details = toConfigurationDetails(normalized);
+  details.productType = config.productType || details.productType;
+  return {
+    configuration: details,
+    projectDir: newDir.split("/").join(path.sep),
   };
 }
 

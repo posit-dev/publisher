@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { shallowMount } from "@vue/test-utils";
 import {
   resetHomeState,
+  setHomeState,
   getFileStore,
   resetFileState,
 } from "../../../test/mocks";
@@ -10,6 +11,11 @@ import {
   ContentRecordFileType,
   FileMatchSource,
 } from "../../../../../../src/api/types/files";
+import {
+  ContentType,
+  type Configuration,
+} from "../../../../../../src/api/types/configurations";
+import { ProductType } from "../../../../../../src/api/types/contentRecords";
 import type { FlatFile } from "src/utils/files";
 
 function makeFlatFile(overrides: Partial<FlatFile> = {}): FlatFile {
@@ -173,6 +179,52 @@ describe("ProjectFile", () => {
       expect(getTreeItemCheckbox(wrapper).props("listStyle")).toBe(
         "deemphasized",
       );
+    });
+  });
+
+  describe("entrypoint", () => {
+    function selectEntrypoint(type: ContentType, entrypoint: string) {
+      const selectedConfiguration: Configuration = {
+        configurationName: "config",
+        configurationPath: "config.toml",
+        projectDir: ".",
+        configuration: {
+          $schema: "",
+          productType: ProductType.CONNECT,
+          type,
+          entrypoint,
+          validate: true,
+        },
+      };
+      setHomeState({ selectedConfiguration });
+    }
+
+    it.each([
+      [ContentType.PYTHON_FASTAPI, "app.py", "app.py"],
+      [ContentType.PYTHON_FASTAPI, "pkg.server:api", "pkg/server.py"],
+      [ContentType.PYTHON_FLASK, "pkg.server", "pkg/server.py"],
+      [
+        ContentType.PYTHON_SHINY,
+        "shiny.express.app:pkg_2f_app_2e_py",
+        "pkg/app.py",
+      ],
+    ])("%s entrypoint %s marks %s", (type, entrypoint, id) => {
+      selectEntrypoint(type, entrypoint);
+      const checkbox = getTreeItemCheckbox(
+        mountComponent(makeIncludedFile({ id, rel: id })),
+      );
+      expect(checkbox.props("listStyle")).toBe("emphasized");
+      expect(checkbox.props("disabled")).toBe(true);
+      expect(checkbox.props("tooltip")).toContain(`${id} is the entrypoint.`);
+    });
+
+    it("does not mark a file of the same name in another folder", () => {
+      selectEntrypoint(ContentType.PYTHON_FASTAPI, "pkg.server:api");
+      const checkbox = getTreeItemCheckbox(
+        mountComponent(makeIncludedFile({ id: "server.py", rel: "server.py" })),
+      );
+      expect(checkbox.props("listStyle")).toBe("default");
+      expect(checkbox.props("disabled")).toBe(false);
     });
   });
 

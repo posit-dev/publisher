@@ -20,6 +20,7 @@ import {
   ContentType,
   PreContentRecord,
   contentTypeStrings,
+  entrypointFile,
   isConfigurationError,
 } from "src/api";
 import {
@@ -201,7 +202,7 @@ export async function selectNewOrExistingConfig(
         if (config.entrypoint) {
           entryPointListItems.push({
             iconPath: new ThemeIcon("file"),
-            label: config.entrypoint,
+            label: entrypointFile(config) ?? config.entrypoint,
             description: `(${contentTypeStrings[config.type]})`,
             detail: isRelativePathRoot(result.projectDir)
               ? undefined

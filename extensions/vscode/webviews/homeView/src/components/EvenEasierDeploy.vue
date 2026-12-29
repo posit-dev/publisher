@@ -166,6 +166,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import {
+  entrypointFile,
   Configuration,
   isPreContentRecord,
   isConfigurationError,
@@ -352,7 +353,9 @@ const entrypointSubTitle = computed(() => {
         subTitle = `${contentRecord.projectDir}${home.platformFileSeparator}`;
       }
       if (!home.config.active.isUnknownError) {
-        subTitle += config.configuration.entrypoint;
+        subTitle += (entrypointFile(config.configuration) ?? "")
+          .split("/")
+          .join(home.platformFileSeparator);
       }
       return subTitle;
     }
@@ -385,7 +388,8 @@ const toolTipText = computed(() => {
     !isConfigurationError(home.selectedConfiguration) &&
     home.selectedConfiguration.configuration.entrypoint
   ) {
-    entrypoint = home.selectedConfiguration.configuration.entrypoint;
+    entrypoint =
+      entrypointFile(home.selectedConfiguration.configuration) ?? entrypoint;
   }
   return `Deployment Details
 - Deployment Record: ${home.selectedContentRecord?.deploymentName || "<undefined>"}

@@ -21,9 +21,19 @@
 // - Selects "Create a New Deployment", picks entrypoint, sets title, selects PCS credential.
 // - Returns TOML paths and parsed contents so tests can assert config.
 // When to use: Any test that needs a full, stable PCS deployment configuration ready to deploy.
+// Options:
+// - entrypointDir: folder holding the entrypoint, when it isn't projectDir
+//   (projectDir is where the configuration is written).
+// - projectRoot: answer the "from which folder?" step with this folder.
 Cypress.Commands.add(
   "createPCSDeployment",
-  (projectDir, entrypointFile, title, verifyTomlCallback) => {
+  (
+    projectDir,
+    entrypointFile,
+    title,
+    verifyTomlCallback,
+    { entrypointDir = projectDir, projectRoot } = {},
+  ) => {
     // Temporarily ignore uncaught exception due to a vscode worker being cancelled at some point.
     cy.on("uncaught:exception", () => false);
 
@@ -36,13 +46,18 @@ Cypress.Commands.add(
       }
     });
 
-    // expand the subdirectory
-    if (projectDir !== ".") {
-      cy.get(".explorer-viewlet").then(($explorer) => {
-        const target = $explorer.find(`[aria-label="${projectDir}"]`);
-        if (target.length > 0) {
-          cy.wrap(target).click();
-        }
+    // expand each folder down to the entrypoint
+    if (entrypointDir !== ".") {
+      entrypointDir.split("/").forEach((folder) => {
+        cy.get(".explorer-viewlet").then(($explorer) => {
+          const target = $explorer.find(`[aria-label="${folder}"]`);
+          if (
+            target.length > 0 &&
+            target.closest("[aria-expanded]").attr("aria-expanded") !== "true"
+          ) {
+            cy.wrap(target).click();
+          }
+        });
       });
     }
 
@@ -101,7 +116,7 @@ Cypress.Commands.add(
         cy
           .get(".quick-input-widget")
           .find(
-            `[aria-label="${projectDir}/${entrypointFile}, Open Files"], [aria-label="${entrypointFile}, Open Files"]`,
+            `[aria-label="${entrypointDir}/${entrypointFile}, Open Files"], [aria-label="${entrypointFile}, Open Files"]`,
           ),
       10,
       700,
@@ -109,6 +124,19 @@ Cypress.Commands.add(
       cy.wrap($el).scrollIntoView();
       cy.wrap($el).click({ force: true });
     });
+
+    if (projectRoot) {
+      cy.get(".quick-input-widget .quick-input-filter input", {
+        timeout: 20000,
+      }).should(
+        "have.attr",
+        "placeholder",
+        `Deploy ${entrypointFile} from which folder?`,
+      );
+      cy.get(
+        `.quick-input-widget .monaco-list-row[aria-label^="${projectRoot}, "]`,
+      ).click({ force: true });
+    }
 
     // Wait for "enter title" step explicitly (avoid typing into filter step)
     cy.retryWithBackoff(

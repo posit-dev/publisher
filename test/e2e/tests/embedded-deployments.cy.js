@@ -104,6 +104,59 @@ describe(
           '[data-automation="publisher-deployment-section"]',
         ).should("exist");
       });
+
+      it("PCS fastapi package deployed from its parent folder", () => {
+        // pkg/server.py imports `pkg.helpers` and names its app `api`, so
+        // the only working root is the parent, with no prompt for either.
+        cy.skipIfConnectVersionBefore("2025.03");
+        cy.expectInitialPublisherState();
+
+        cy.createPCSDeployment(
+          "fastapi-package-root",
+          "server.py",
+          "fastapi-package-root",
+          (tomlFiles) => {
+            const { contents: config } = tomlFiles.config;
+            expect(config.type).to.equal("python-fastapi");
+            expect(config.entrypoint).to.equal("pkg.server:api");
+            expect(config.files).to.include.members(["*", "/requirements.txt"]);
+            return tomlFiles;
+          },
+          { entrypointDir: "fastapi-package-root/pkg" },
+        ).deployCurrentlySelected();
+
+        cy.findUniqueInPublisherWebview(
+          '[data-automation="publisher-deployment-section"]',
+        ).should("exist");
+      });
+
+      it("PCS fastapi in a subfolder, choosing the parent folder", () => {
+        // app/ has no dependency file and the parent does, so Publisher
+        // asks which folder to deploy from.
+        cy.skipIfConnectVersionBefore("2025.03");
+        cy.expectInitialPublisherState();
+
+        cy.createPCSDeployment(
+          "fastapi-root-choice",
+          "main.py",
+          "fastapi-root-choice",
+          (tomlFiles) => {
+            const { contents: config } = tomlFiles.config;
+            expect(config.type).to.equal("python-fastapi");
+            expect(config.entrypoint).to.equal("app.main:app");
+            expect(config.files).to.include.members(["*", "/requirements.txt"]);
+            return tomlFiles;
+          },
+          {
+            entrypointDir: "fastapi-root-choice/app",
+            projectRoot: "fastapi-root-choice",
+          },
+        ).deployCurrentlySelected();
+
+        cy.findUniqueInPublisherWebview(
+          '[data-automation="publisher-deployment-section"]',
+        ).should("exist");
+      });
     });
   },
 );
