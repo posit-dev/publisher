@@ -23,6 +23,8 @@ const recursiveExtensions = new Set([".html", ".htm", ".css", ".r"]);
 const markdownImgRe = /!\[.*?\]\((.*?)(?:\s+["'].*?["'])?\)/g;
 // Markdown link: [text](path) — filtered to .html/.htm only
 const markdownLinkRe = /\[.*?\]\((.*?)(?:\s+["'].*?["'])?\)/g;
+const quartoEmbedRe =
+  /(?<!\{)\{\{<\s*embed\s+("[^"]+"|'[^']+'|[^\s>]+)(?:\s[^>]*)?>\}\}/g;
 // Inline HTML img in markdown: <img src="path" ...>
 const htmlImgInMarkdownRe = /<img\s+[^>]*src=["'](.*?)["'][^>]*>/g;
 
@@ -164,7 +166,8 @@ async function scanMarkdown(
   resourceMap: Set<string>,
 ): Promise<void> {
   const inputDir = path.dirname(absFilePath);
-  const lines = content.split("\n");
+  const lines = content.split(/\r?\n/);
+  const scanEmbeds = content.includes("{{<");
 
   let inYAML = false;
   let yamlContent = "";
@@ -201,7 +204,7 @@ async function scanMarkdown(
       continue;
     }
 
-    if (scanCodeChunks) {
+    if (scanCodeChunks || scanEmbeds) {
       const fenceMatch = line.match(fenceRe);
       if (fence) {
         if (isClosingFence(fenceMatch, fence)) {
@@ -228,14 +231,30 @@ async function scanMarkdown(
         fence = {
           marker: fenceMatch[1]?.[0] ?? "`",
           length: fenceMatch[1]?.length ?? 3,
-          engine: chunkEngine(fenceMatch[2] ?? ""),
+          engine: scanCodeChunks ? chunkEngine(fenceMatch[2] ?? "") : undefined,
         };
         continue;
       }
 
       // Inline executable code, e.g. `r read.csv("data/x.csv")`
-      if (!fence) {
+      if (!fence && scanCodeChunks) {
         await scanInlineCode(line, baseDir, inputDir, visited, resourceMap);
+      }
+
+      if (!fence && line.includes("{{<")) {
+        const embeds = extractMatches(quartoEmbedRe, line)
+          .map((target) =>
+            target.replace(/^["']|["']$/g, "").replace(/#.*$/, ""),
+          )
+          .filter((target) => /\.(ipynb|qmd)$/i.test(target));
+        await processMatches(
+          embeds,
+          baseDir,
+          inputDir,
+          false,
+          visited,
+          resourceMap,
+        );
       }
     }
 

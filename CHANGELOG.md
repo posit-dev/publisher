@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Opening Connect content from a `vscode://posit.publisher/connect` link or the "Open Connect Content" command downloads the content into a local folder and opens it as a regular project. You can edit the files and deploy the changes back to the same content from the Publisher sidebar. (#4526)
 
+### Fixed
+
+- Publisher includes notebooks and Quarto documents referenced by `{{< embed >}}` in the deployment bundle. (#4539)
+
 ## [2.14.0]
 
 ### Added
