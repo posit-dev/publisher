@@ -65,6 +65,55 @@ describe("findLinkedResources", () => {
   // ---- Markdown ----
 
   describe("markdown scanning", () => {
+    test.each(["qmd", "Rmd", "md"])(
+      "bundles Quarto embeds in .%s files",
+      async (ext) => {
+        setupFileContents({
+          [`/project/pages/doc.${ext}`]: [
+            "{{< embed ../notebooks/analysis.ipynb#fig-plot >}}",
+            "{{< embed ../notebooks/analysis.ipynb#tbl-data >}}",
+            '{{< embed "my report.qmd#fig-plot" echo=true >}}',
+          ].join("\n"),
+        });
+        setupFiles({
+          "/project/notebooks/analysis.ipynb": "file",
+          "/project/pages/my report.qmd": "file",
+        });
+
+        const result = await findLinkedResources("/project", [
+          `/pages/doc.${ext}`,
+        ]);
+        expect(result).toEqual([
+          "/notebooks/analysis.ipynb",
+          "/pages/my report.qmd",
+        ]);
+      },
+    );
+
+    test.each(["qmd", "md"])(
+      "ignores example and out-of-project embeds in .%s files",
+      async (ext) => {
+        setupFileContents({
+          [`/project/doc.${ext}`]: [
+            "```",
+            "{{< embed example.ipynb >}}",
+            "```",
+            "{{{< embed example.ipynb >}}}",
+            "{{< embed ../outside.qmd >}}",
+            "{{< embed missing.ipynb >}}",
+          ].join("\r\n"),
+        });
+        setupFiles({
+          "/project/example.ipynb": "file",
+          "/outside.qmd": "file",
+        });
+
+        expect(await findLinkedResources("/project", [`/doc.${ext}`])).toEqual(
+          [],
+        );
+      },
+    );
+
     test("discovers image references", async () => {
       setupFileContents({
         "/project/doc.qmd": "# Hello\n\n![A logo](images/logo.png)\n",
